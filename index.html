@@ -1,500 +1,336 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>GCPL Stock Audit</title>
-<style>
-  :root{
-    --bg-1:#0f1229;
-    --bg-2:#1a1f4d;
-    --accent:#6f5bff;
-    --accent-2:#00d4b8;
-    --card:#ffffff;
-    --text-dark:#161832;
-    --text-mid:#5b5f7a;
-    --danger:#ff5470;
-    --radius:18px;
-  }
-  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
-  body{
-    margin:0;font-family:'Segoe UI',Roboto,-apple-system,sans-serif;
-    background:radial-gradient(circle at top,var(--bg-2),var(--bg-1) 70%);
-    min-height:100vh;color:var(--text-dark);
-    padding-bottom:40px;
-  }
-  .topbar{
-    display:flex;align-items:center;justify-content:space-between;
-    padding:18px 20px 10px;color:#fff;
-  }
-  .brand{display:flex;align-items:center;gap:10px;}
-  .brand-logo{
-    width:38px;height:38px;border-radius:12px;
-    background:linear-gradient(135deg,var(--accent),var(--accent-2));
-    display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;
-    box-shadow:0 4px 18px rgba(111,91,255,.5);
-  }
-  .brand-text h1{margin:0;font-size:17px;font-weight:700;}
-  .brand-text span{font-size:11px;opacity:.65;letter-spacing:.5px;}
-  .version-pill{
-    font-size:11px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);
-    padding:5px 10px;border-radius:20px;opacity:.85;
+/*******************************************************
+ * GCPL STOCK AUDIT — Backend (Apps Script)
+ * Serves Index.html (legacy, optional) AND acts as a
+ * JSON API for a standalone Index.html hosted on GitHub
+ * Pages (fetch-based, no google.script.run dependency).
+ *******************************************************/
+
+const SHEET_NAME = "GCPL STOCK AUDIT";
+const SPREADSHEET_ID = "1yTqTiNJYZjPmA7hyaa8NmuKsS1olpZs21ZgwLbEBnIk";
+
+// Separate sheet for AI-detected photo issues — NEVER touches the
+// main audit sheet/report above.
+const ISSUES_SHEET_NAME = "AI Photo Issues";
+
+// Fallback version if no Script Property is set yet.
+// To push a new version WITHOUT redeploying:
+//   Project Settings → Script Properties → set APP_VERSION = "1.0.1"
+const CURRENT_VERSION = "1.1.0";
+
+// Root Drive folder where all audit photos are stored.
+const PHOTO_ROOT_FOLDER_NAME = "GCPL Stock Audit Photos";
+
+/* ============ WEB APP ENTRY POINTS ============ */
+
+function doGet(e) {
+  const action = e && e.parameter && e.parameter.action;
+
+  if (action === "version") {
+    return jsonOutput({ ok: true, version: getAppVersion() });
   }
 
-  .stepper{display:flex;gap:6px;padding:6px 20px 18px;}
-  .step-dot{flex:1;height:5px;border-radius:4px;background:rgba(255,255,255,.15);transition:.3s;}
-  .step-dot.active{background:linear-gradient(90deg,var(--accent),var(--accent-2));}
-
-  .card{
-    background:var(--card);margin:0 16px 16px;border-radius:var(--radius);
-    padding:22px 20px;box-shadow:0 20px 40px rgba(0,0,0,.35);
-    animation:rise .35s ease;
-  }
-  @keyframes rise{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:translateY(0);}}
-  .card h2{margin:0 0 4px;font-size:18px;}
-  .card p.sub{margin:0 0 18px;color:var(--text-mid);font-size:13px;}
-
-  .field{margin-bottom:14px;}
-  .field label{display:block;font-size:12.5px;font-weight:600;color:var(--text-mid);margin-bottom:6px;}
-  .field input, .field select{
-    width:100%;padding:12px 13px;border-radius:12px;border:1.5px solid #e7e8f2;
-    font-size:14.5px;background:#fafaff;transition:.2s;
-  }
-  .field input:focus, .field select:focus{outline:none;border-color:var(--accent);background:#fff;}
-
-  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
-  .section-label{
-    font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;
-    color:var(--accent);margin:18px 0 10px;
+  if (action === "lastAudit") {
+    const dbCode = e.parameter.dbCode || "";
+    const last = getLastAuditInternal(dbCode);
+    return jsonOutput({ ok: true, last: last });
   }
 
-  .btn{
-    width:100%;padding:14px;border:none;border-radius:14px;font-size:15px;font-weight:700;
-    cursor:pointer;transition:.15s;
-  }
-  .btn-primary{background:linear-gradient(135deg,var(--accent),#8b7bff);color:#fff;box-shadow:0 10px 24px rgba(111,91,255,.4);}
-  .btn-primary:active{transform:scale(.98);}
-  .btn-primary:disabled{opacity:.5;box-shadow:none;cursor:not-allowed;}
-  .btn-ghost{background:#f1f1f8;color:var(--text-dark);margin-top:10px;}
-  .btn-row{display:flex;gap:10px;}
-  .btn-row .btn{flex:1;}
+  // Legacy: still serves Index.html if opened directly via the /exec URL.
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('GCPL - Stock Audit')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
 
-  .photo-box{
-    border:2px dashed #d8d9ee;border-radius:16px;padding:24px 14px;text-align:center;
-    color:var(--text-mid);position:relative;overflow:hidden;
-  }
-  .photo-box.has-photo{border-style:solid;border-color:var(--accent-2);padding:0;}
-  .photo-box img{width:100%;display:block;border-radius:14px;}
-  .photo-icon{font-size:34px;margin-bottom:8px;}
-  .badge-req{
-    display:inline-block;background:rgba(255,84,112,.1);color:var(--danger);
-    font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;margin-bottom:10px;
-  }
-  .badge-ok{
-    display:inline-block;background:rgba(0,212,184,.12);color:#00a892;
-    font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;margin-bottom:10px;
-  }
-  input[type=file]{display:none;}
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    const action = body.action;
+    const payload = body.payload || {};
 
-  .loc-status{font-size:12.5px;color:var(--text-mid);margin-top:8px;display:flex;align-items:center;gap:6px;}
-  .dot-pulse{width:8px;height:8px;border-radius:50%;background:var(--accent-2);animation:pulse 1.2s infinite;}
-  @keyframes pulse{0%,100%{opacity:.4;}50%{opacity:1;}}
-
-  .review-row{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #f0f0f6;font-size:13.5px;}
-  .review-row span:first-child{color:var(--text-mid);}
-  .review-row span:last-child{font-weight:600;text-align:right;}
-
-  .overlay{
-    position:fixed;inset:0;background:rgba(10,12,30,.92);z-index:999;
-    display:flex;align-items:center;justify-content:center;padding:24px;
-  }
-  .overlay-card{
-    background:#fff;border-radius:20px;padding:30px 24px;max-width:340px;text-align:center;
-  }
-  .overlay-card .icon{font-size:40px;margin-bottom:10px;}
-  .overlay-card h3{margin:0 0 8px;}
-  .overlay-card p{color:var(--text-mid);font-size:13.5px;margin:0 0 20px;}
-
-  .toast{
-    position:fixed;bottom:20px;left:50%;transform:translateX(-50%);
-    background:#1a1f4d;color:#fff;padding:12px 20px;border-radius:30px;font-size:13.5px;
-    box-shadow:0 10px 30px rgba(0,0,0,.3);z-index:1000;opacity:0;transition:.3s;pointer-events:none;
-  }
-  .toast.show{opacity:1;transform:translateX(-50%) translateY(-6px);}
-
-  .success-screen{text-align:center;padding:40px 20px;}
-  .success-screen .icon{
-    width:80px;height:80px;border-radius:50%;background:linear-gradient(135deg,var(--accent-2),#00b89f);
-    display:flex;align-items:center;justify-content:center;margin:0 auto 18px;font-size:38px;color:#fff;
-    box-shadow:0 15px 30px rgba(0,212,184,.35);
-  }
-
-  .spinner{width:16px;height:16px;border:2.5px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;display:inline-block;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;}
-  @keyframes spin{to{transform:rotate(360deg);}}
-</style>
-</head>
-<body>
-
-<div class="topbar">
-  <div class="brand">
-    <div class="brand-logo">G</div>
-    <div class="brand-text">
-      <h1>GCPL Stock Audit</h1>
-      <span>Field Audit App</span>
-    </div>
-  </div>
-  <div class="version-pill" id="versionPill">v...</div>
-</div>
-
-<div class="stepper" id="stepper"></div>
-
-<div id="appRoot"></div>
-<div id="toast" class="toast"></div>
-
-<script>
-/* ======================= CONFIG ======================= */
-// Paste your Apps Script Web App /exec URL here after deploying Code.gs.
-const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-
-// Bump this whenever you push a new Index.html to GitHub, and set the
-// SAME value in Apps Script → Project Settings → Script Properties →
-// APP_VERSION (no redeploy needed for that step).
-const APP_VERSION = "1.0.0";
-
-/* ======================= STATE ======================= */
-let state = {
-  step: 1,
-  dateOfAudit: new Date().toISOString().slice(0,10),
-  dbCode:"", dbName:"", dbCity:"", soName:"", asmName:"",
-  atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
-  haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
-  methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
-  meatMasala:"", kashmiriMirch:"", kalajeera:"",
-  lat:"", lng:"", address:"",
-  photoDataUrl:"", // stamped image, ready to upload
-  submitting:false
-};
-const TOTAL_STEPS = 4;
-
-/* ======================= VERSION CHECK ======================= */
-async function checkVersion(){
-  document.getElementById('versionPill').textContent = "v" + APP_VERSION;
-  if (!API_URL || API_URL.indexOf("PASTE_") === 0) return; // not configured yet
-  try{
-    const res = await fetch(API_URL + "?action=version");
-    const data = await res.json();
-    if (data.ok && data.version && data.version !== APP_VERSION){
-      showForceUpdate(data.version);
+    if (action === "submit") {
+      // UNCHANGED — main audit report flow, do not modify.
+      const result = submitFormInternal(payload);
+      return jsonOutput({ ok: true, result: result });
     }
-  }catch(err){
-    // silent fail — don't block usage if version check itself fails
+
+    if (action === "uploadPhoto") {
+      const url = uploadPhotoInternal(payload);
+      return jsonOutput({ ok: true, photoUrl: url });
+    }
+
+    if (action === "analyzePhoto") {
+      // Separate, independent path — writes only to ISSUES_SHEET_NAME.
+      const analysis = analyzePhotoInternal(payload);
+      return jsonOutput({ ok: true, analysis: analysis });
+    }
+
+    return jsonOutput({ ok: false, error: "Unknown action: " + action });
+  } catch (err) {
+    console.error("doPost failed: " + err.message + "\n" + err.stack);
+    return jsonOutput({ ok: false, error: err.message });
   }
 }
-function showForceUpdate(latest){
-  const div = document.createElement('div');
-  div.className = 'overlay';
-  div.innerHTML = `
-    <div class="overlay-card">
-      <div class="icon">⬆️</div>
-      <h3>Update Available</h3>
-      <p>Naya version (v${latest}) available hai. Kaam continue karne se pehle app update karein.</p>
-      <button class="btn btn-primary" onclick="forceReload()">Update Now</button>
-    </div>`;
-  document.body.appendChild(div);
-}
-function forceReload(){
-  window.location.href = window.location.pathname + "?_cb=" + Date.now();
+
+function jsonOutput(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
 }
 
-/* ======================= GEOLOCATION ======================= */
-function captureLocation(){
-  if (!navigator.geolocation){ return; }
-  navigator.geolocation.getCurrentPosition(async (pos)=>{
-    state.lat = pos.coords.latitude;
-    state.lng = pos.coords.longitude;
-    render();
-    try{
-      const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${state.lat}&lon=${state.lng}`);
-      const d = await r.json();
-      state.address = d.display_name || "Unavailable";
-    }catch(e){
-      state.address = "Unavailable";
+// ⚠️ RUN THIS MANUALLY ONCE FROM THE APPS SCRIPT EDITOR (select this
+// function in the dropdown next to "Run", then click Run). This is the
+// most reliable way to force Google to show the Drive permission
+// consent screen — without it, DriveApp calls from doPost can silently
+// fail and photos won't save.
+function authorizeAccess() {
+  const folder = DriveApp.getRootFolder();
+  Logger.log("Drive access OK — root folder name: " + folder.getName());
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  Logger.log("Sheet access OK — spreadsheet name: " + ss.getName());
+}
+
+function getAppVersion() {
+  const props = PropertiesService.getScriptProperties();
+  const v = props.getProperty("APP_VERSION");
+  return v || CURRENT_VERSION;
+}
+
+/* ============ SHEET WRITE (MAIN AUDIT — DO NOT MODIFY) ============ */
+
+const HEADER_ROW = [
+  "Timestamp", "Date of Audit", "DB Code", "DB Name", "DB City/Town",
+  "SO Name", "ASM/ASE Name",
+  "ATTA (Bags ONLY)", "MAIDA (BAGS)", "SOOJI (BAGS)", "SATTU (BAGS)",
+  "BESAN (BAGS)", "DALIA (BAGS)", "OTHERS (BAGS)", "Spices total in BAGS",
+  "Haldi Powder (KGS)", "Chili Powder (KGS)", "Dhania Powder (KGS)",
+  "Jeera Powder (KGS)", "Jeera Whole (KGS)", "Panch Foron Whole (KGS)",
+  "Methi Whole (KGS)", "Ajawan Whole (KGS)", "Saunf Whole (KGS)",
+  "Sarson Whole (KGS)", "Shahi Garam Masala (KGS)", "Chicken Masala (KGS)",
+  "Meat Masala (KGS)", "Kashmiri Mirch (KGS)", "Kalajeera Whole (KGS)",
+  "Address", "Latitude", "Longitude", "Map Link", "Photo Link"
+];
+
+function getSheet_() {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sheet = ss.getSheetByName(SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(SHEET_NAME);
+    sheet.appendRow(HEADER_ROW);
+  } else {
+    ensurePhotoLinkColumn_(sheet);
+  }
+  return sheet;
+}
+
+function ensurePhotoLinkColumn_(sheet) {
+  const lastCol = sheet.getLastColumn();
+  if (lastCol === 0) {
+    sheet.appendRow(HEADER_ROW);
+    return;
+  }
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  if (headers.indexOf("Photo Link") === -1) {
+    sheet.getRange(1, lastCol + 1).setValue("Photo Link");
+  }
+}
+
+function submitForm(formData) {
+  return submitFormInternal(formData);
+}
+
+// UNCHANGED LOGIC — same fields, same order, same sheet, same columns.
+function submitFormInternal(formData) {
+  const sheet = getSheet_();
+
+  const lat = formData.lat || "";
+  const lng = formData.lng || "";
+  const address = formData.address || "Unavailable";
+  const mapLink = (lat && lng) ? ("https://www.google.com/maps?q=" + lat + "," + lng) : "";
+  const photoUrl = formData.photoUrl || "";
+
+  sheet.appendRow([
+    new Date(),
+    formData.dateOfAudit || "",
+    formData.dbCode || "",
+    formData.dbName || "",
+    formData.dbCity || "",
+    formData.soName || "",
+    formData.asmName || "",
+    formData.atta || "",
+    formData.maida || "",
+    formData.sooji || "",
+    formData.sattu || "",
+    formData.besan || "",
+    formData.dalia || "",
+    formData.others || "",
+    formData.spicesTotal || "",
+    formData.haldi || "",
+    formData.chili || "",
+    formData.dhania || "",
+    formData.jeeraPowder || "",
+    formData.jeeraWhole || "",
+    formData.panchForon || "",
+    formData.methi || "",
+    formData.ajwain || "",
+    formData.saunf || "",
+    formData.sarson || "",
+    formData.shahiGaramMasala || "",
+    formData.chickenMasala || "",
+    formData.meatMasala || "",
+    formData.kashmiriMirch || "",
+    formData.kalajeera || "",
+    address,
+    lat,
+    lng,
+    mapLink,
+    photoUrl
+  ]);
+
+  return "success";
+}
+
+/* ============ LAST AUDIT LOOKUP (READ-ONLY) ============ */
+
+function getLastAuditInternal(dbCode) {
+  if (!dbCode) return null;
+  const sheet = getSheet_();
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return null;
+
+  const lastCol = sheet.getLastColumn();
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  const data = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
+
+  const dbCodeCol = headers.indexOf("DB Code");
+  const dateCol = headers.indexOf("Date of Audit");
+  if (dbCodeCol === -1) return null;
+
+  let found = null;
+  for (let i = data.length - 1; i >= 0; i--) {
+    if (String(data[i][dbCodeCol]).trim().toLowerCase() === String(dbCode).trim().toLowerCase()) {
+      found = data[i];
+      break;
     }
-    render();
-  }, ()=>{ state.address = "Location permission denied"; render(); }, {enableHighAccuracy:true, timeout:10000});
+  }
+  if (!found) return null;
+
+  const result = {};
+  headers.forEach((h, idx) => { result[h] = found[idx]; });
+  // Normalize date field for display.
+  if (dateCol > -1 && found[dateCol] instanceof Date === false) {
+    result["Date of Audit"] = found[dateCol];
+  }
+  return result;
 }
 
-/* ======================= PHOTO CAPTURE + STAMP ======================= */
-function onPhotoSelected(input){
-  const file = input.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = (e)=>{
-    const img = new Image();
-    img.onload = ()=>{
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
+/* ============ PHOTO UPLOAD TO DRIVE ============ */
 
-      // Footer stamp
-      const footerH = Math.max(70, Math.round(img.height * 0.09));
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
-      ctx.fillRect(0, img.height - footerH, img.width, footerH);
+function uploadPhotoInternal(payload) {
+  const dbCode = sanitizeForFileName_(payload.dbCode || "UnknownDB");
+  const soName = sanitizeForFileName_(payload.soName || "UnknownSO");
+  const dateOfAudit = sanitizeForFileName_(payload.dateOfAudit || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd"));
 
-      const fontSize = Math.max(16, Math.round(img.width * 0.028));
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `bold ${fontSize}px sans-serif`;
-      ctx.textBaseline = "middle";
+  const rootFolder = getOrCreateFolder_(DriveApp.getRootFolder(), PHOTO_ROOT_FOLDER_NAME);
+  const dbFolder = getOrCreateFolder_(rootFolder, dbCode);
 
-      const line1 = `DB Code: ${state.dbCode || "N/A"}  |  ${state.dbName || ""}`;
-      const line2 = `${state.soName || ""}  •  ${state.dateOfAudit || ""}`;
-      const padX = Math.round(img.width * 0.03);
-      ctx.fillText(line1, padX, img.height - footerH + footerH*0.35);
-      ctx.font = `${Math.round(fontSize*0.85)}px sans-serif`;
-      ctx.fillText(line2, padX, img.height - footerH + footerH*0.72);
+  const dataUrl = payload.imageBase64 || "";
+  const commaIdx = dataUrl.indexOf(",");
+  const base64Data = commaIdx > -1 ? dataUrl.substring(commaIdx + 1) : dataUrl;
+  const bytes = Utilities.base64Decode(base64Data);
 
-      state.photoDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      render();
-    };
-    img.src = e.target.result;
+  const timeStamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "HHmmss");
+  const fileName = dbCode + "_" + soName + "_" + dateOfAudit + "_" + timeStamp + ".jpg";
+
+  const blob = Utilities.newBlob(bytes, "image/jpeg", fileName);
+  const file = dbFolder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+  return file.getUrl();
+}
+
+function getOrCreateFolder_(parent, name) {
+  const folders = parent.getFoldersByName(name);
+  if (folders.hasNext()) return folders.next();
+  return parent.createFolder(name);
+}
+
+function sanitizeForFileName_(str) {
+  return String(str).replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, "_").trim() || "NA";
+}
+
+/* ============ AI PHOTO ISSUE DETECTION (SEPARATE SHEET) ============ */
+// Uses Gemini's free-tier vision model. Requires a Script Property:
+//   GEMINI_API_KEY = <your free Gemini API key from aistudio.google.com>
+// Writes ONLY to ISSUES_SHEET_NAME — never touches the main audit sheet.
+
+function analyzePhotoInternal(payload) {
+  const apiKey = PropertiesService.getScriptProperties().getProperty("GEMINI_API_KEY");
+  if (!apiKey) {
+    return { skipped: true, reason: "GEMINI_API_KEY not configured" };
+  }
+
+  const dataUrl = payload.imageBase64 || "";
+  const commaIdx = dataUrl.indexOf(",");
+  const base64Data = commaIdx > -1 ? dataUrl.substring(commaIdx + 1) : dataUrl;
+
+  const prompt = "You are inspecting a warehouse/godown stock photo for a distributor audit. " +
+    "Look for issues such as: damaged or torn bags, poor/unsafe stacking, visible pest or " +
+    "water damage, expired-looking or dusty stock, blocked walkways, or mismatched/missing " +
+    "labels. Respond ONLY with strict JSON, no markdown, in this exact shape: " +
+    '{"hasIssues": true or false, "severity": "None" or "Low" or "Medium" or "High", ' +
+    '"summary": "one short sentence describing what you see"}';
+
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + apiKey;
+  const body = {
+    contents: [{
+      parts: [
+        { text: prompt },
+        { inline_data: { mime_type: "image/jpeg", data: base64Data } }
+      ]
+    }]
   };
-  reader.readAsDataURL(file);
-}
 
-/* ======================= NAV ======================= */
-function goNext(){
-  if (state.step === 1){
-    if (!state.dbCode || !state.dbName || !state.soName){
-      toast("DB Code, DB Name aur SO Name bharna zaroori hai"); return;
-    }
-  }
-  if (state.step === 3){
-    if (!state.photoDataUrl){
-      toast("Live photo lena mandatory hai — submit se pehle"); return;
-    }
-  }
-  state.step = Math.min(TOTAL_STEPS, state.step + 1);
-  render();
-}
-function goBack(){
-  state.step = Math.max(1, state.step - 1);
-  render();
-}
-
-/* ======================= SUBMIT ======================= */
-async function submitAudit(){
-  if (state.submitting) return;
-  if (!API_URL || API_URL.indexOf("PASTE_") === 0){
-    toast("API_URL set nahi hai — Code.gs deploy karke URL paste karein"); return;
-  }
-  state.submitting = true; render();
-
-  try{
-    // 1. Upload photo first
-    const photoRes = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        action: "uploadPhoto",
-        payload: {
-          imageBase64: state.photoDataUrl,
-          dbCode: state.dbCode, dbName: state.dbName,
-          soName: state.soName, dateOfAudit: state.dateOfAudit
-        }
-      })
+  let resultObj = { hasIssues: false, severity: "None", summary: "Analysis unavailable" };
+  try {
+    const resp = UrlFetchApp.fetch(url, {
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true
     });
-    const photoData = await photoRes.json();
-    const photoUrl = photoData.ok ? photoData.photoUrl : "";
-
-    // 2. Submit form row
-    const payload = Object.assign({}, state, { photoUrl });
-    const res = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "submit", payload })
-    });
-    const data = await res.json();
-    if (data.ok){
-      state.step = 5; // success screen
-    } else {
-      toast("Error: " + (data.error || "submit failed"));
+    const json = JSON.parse(resp.getContentText());
+    const text = json.candidates && json.candidates[0] && json.candidates[0].content &&
+      json.candidates[0].content.parts && json.candidates[0].content.parts[0].text;
+    if (text) {
+      const cleaned = text.replace(/```json|```/g, "").trim();
+      resultObj = JSON.parse(cleaned);
     }
-  }catch(err){
-    toast("Network error — dobara try karein");
+  } catch (err) {
+    resultObj = { hasIssues: false, severity: "None", summary: "AI analysis failed: " + err.message };
   }
-  state.submitting = false;
-  render();
+
+  logIssueToSheet_(payload, resultObj);
+  return resultObj;
 }
 
-/* ======================= TOAST ======================= */
-let toastTimer;
-function toast(msg){
-  const el = document.getElementById('toast');
-  el.textContent = msg;
-  el.classList.add('show');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(()=> el.classList.remove('show'), 2600);
-}
-
-/* ======================= FIELD BINDING ======================= */
-function bind(key){
-  return `oninput="state.${key}=this.value"`;
-}
-
-/* ======================= RENDER ======================= */
-function render(){
-  renderStepper();
-  const root = document.getElementById('appRoot');
-
-  if (state.step === 1) root.innerHTML = stepDetails();
-  else if (state.step === 2) root.innerHTML = stepQuantities();
-  else if (state.step === 3) root.innerHTML = stepPhoto();
-  else if (state.step === 4) root.innerHTML = stepReview();
-  else if (state.step === 5) root.innerHTML = stepSuccess();
-}
-
-function renderStepper(){
-  const s = document.getElementById('stepper');
-  s.innerHTML = "";
-  for (let i=1;i<=TOTAL_STEPS;i++){
-    const d = document.createElement('div');
-    d.className = 'step-dot' + (i <= state.step ? ' active' : '');
-    s.appendChild(d);
+function logIssueToSheet_(payload, analysis) {
+  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  let sheet = ss.getSheetByName(ISSUES_SHEET_NAME);
+  if (!sheet) {
+    sheet = ss.insertSheet(ISSUES_SHEET_NAME);
+    sheet.appendRow([
+      "Timestamp", "DB Code", "DB Name", "SO Name", "Date of Audit",
+      "Has Issues", "Severity", "Issue Summary", "Photo Link"
+    ]);
   }
+  sheet.appendRow([
+    new Date(),
+    payload.dbCode || "",
+    payload.dbName || "",
+    payload.soName || "",
+    payload.dateOfAudit || "",
+    analysis.hasIssues ? "YES" : "NO",
+    analysis.severity || "None",
+    analysis.summary || "",
+    payload.photoUrl || ""
+  ]);
 }
-
-function stepDetails(){
-  return `
-  <div class="card">
-    <h2>Audit Details</h2>
-    <p class="sub">Basic distributor aur audit info bharein</p>
-    <div class="field"><label>Date of Audit</label>
-      <input type="date" value="${state.dateOfAudit}" ${bind('dateOfAudit')} /></div>
-    <div class="field"><label>DB Code *</label>
-      <input type="text" value="${state.dbCode}" ${bind('dbCode')} placeholder="e.g. 1002035" /></div>
-    <div class="field"><label>DB Name *</label>
-      <input type="text" value="${state.dbName}" ${bind('dbName')} placeholder="Distributor name" /></div>
-    <div class="field"><label>DB City/Town</label>
-      <input type="text" value="${state.dbCity}" ${bind('dbCity')} /></div>
-    <div class="field"><label>SO Name *</label>
-      <input type="text" value="${state.soName}" ${bind('soName')} /></div>
-    <div class="field"><label>ASM/ASE Name</label>
-      <input type="text" value="${state.asmName}" ${bind('asmName')} /></div>
-    <button class="btn btn-primary" onclick="goNext()">Continue</button>
-  </div>`;
-}
-
-function stepQuantities(){
-  const bags = [["atta","ATTA (Bags)"],["maida","MAIDA (Bags)"],["sooji","SOOJI (Bags)"],
-    ["sattu","SATTU (Bags)"],["besan","BESAN (Bags)"],["dalia","DALIA (Bags)"],
-    ["others","OTHERS (Bags)"],["spicesTotal","Spices Total (Bags)"]];
-  const spices = [["haldi","Haldi Powder (Kgs)"],["chili","Chili Powder (Kgs)"],
-    ["dhania","Dhania Powder (Kgs)"],["jeeraPowder","Jeera Powder (Kgs)"],
-    ["jeeraWhole","Jeera Whole (Kgs)"],["panchForon","Panch Foron Whole (Kgs)"],
-    ["methi","Methi Whole (Kgs)"],["ajwain","Ajawan Whole (Kgs)"],["saunf","Saunf Whole (Kgs)"],
-    ["sarson","Sarson Whole (Kgs)"],["shahiGaramMasala","Shahi Garam Masala (Kgs)"],
-    ["chickenMasala","Chicken Masala (Kgs)"],["meatMasala","Meat Masala (Kgs)"],
-    ["kashmiriMirch","Kashmiri Mirch (Kgs)"],["kalajeera","Kalajeera Whole (Kgs)"]];
-
-  const field = ([k,label]) => `
-    <div class="field"><label>${label}</label>
-      <input type="number" min="0" inputmode="decimal" value="${state[k]}" ${bind(k)} placeholder="0" /></div>`;
-
-  return `
-  <div class="card">
-    <h2>Stock Quantities</h2>
-    <p class="sub">Bags aur spices ki quantity dalein</p>
-    <div class="section-label">Bags</div>
-    <div class="grid2">${bags.map(field).join('')}</div>
-    <div class="section-label">Spices (Kgs)</div>
-    <div class="grid2">${spices.map(field).join('')}</div>
-    <div class="btn-row">
-      <button class="btn btn-ghost" onclick="goBack()">Back</button>
-      <button class="btn btn-primary" onclick="goNext()">Continue</button>
-    </div>
-  </div>`;
-}
-
-function stepPhoto(){
-  if (!state.lat) captureLocation();
-  return `
-  <div class="card">
-    <h2>Live Photo</h2>
-    <p class="sub">Camera se live photo lena mandatory hai — gallery se upload allowed nahi</p>
-
-    ${state.photoDataUrl ? '<span class="badge-ok">✓ Photo captured</span>' : '<span class="badge-req">Required</span>'}
-
-    <label for="photoInput">
-      <div class="photo-box ${state.photoDataUrl ? 'has-photo':''}">
-        ${state.photoDataUrl
-          ? `<img src="${state.photoDataUrl}" />`
-          : `<div class="photo-icon">📷</div><div>Tap to open camera</div>`}
-      </div>
-    </label>
-    <input id="photoInput" type="file" accept="image/*" capture="environment"
-      onchange="onPhotoSelected(this)" />
-
-    <div class="loc-status">
-      <span class="dot-pulse"></span>
-      ${state.lat ? `Location captured (${Number(state.lat).toFixed(4)}, ${Number(state.lng).toFixed(4)})` : 'Fetching location…'}
-    </div>
-
-    <div class="btn-row" style="margin-top:18px;">
-      <button class="btn btn-ghost" onclick="goBack()">Back</button>
-      <button class="btn btn-primary" onclick="goNext()">Continue</button>
-    </div>
-  </div>`;
-}
-
-function stepReview(){
-  const rows = [
-    ["Date", state.dateOfAudit], ["DB Code", state.dbCode], ["DB Name", state.dbName],
-    ["City", state.dbCity], ["SO Name", state.soName], ["ASM/ASE", state.asmName],
-    ["Location", state.address || "—"]
-  ];
-  return `
-  <div class="card">
-    <h2>Review & Submit</h2>
-    <p class="sub">Confirm karein sab sahi hai</p>
-    ${rows.map(([k,v])=>`<div class="review-row"><span>${k}</span><span>${v||'—'}</span></div>`).join('')}
-    ${state.photoDataUrl ? `<img src="${state.photoDataUrl}" style="width:100%;border-radius:12px;margin-top:14px;" />` : ''}
-    <div class="btn-row" style="margin-top:18px;">
-      <button class="btn btn-ghost" onclick="goBack()" ${state.submitting?'disabled':''}>Back</button>
-      <button class="btn btn-primary" onclick="submitAudit()" ${state.submitting?'disabled':''}>
-        ${state.submitting ? '<span class="spinner"></span>Submitting…' : 'Submit Audit'}
-      </button>
-    </div>
-  </div>`;
-}
-
-function stepSuccess(){
-  return `
-  <div class="card success-screen">
-    <div class="icon">✓</div>
-    <h2>Audit Submitted</h2>
-    <p class="sub">Report aur photo successfully save ho gaya.</p>
-    <button class="btn btn-primary" onclick="resetForm()">Start New Audit</button>
-  </div>`;
-}
-
-function resetForm(){
-  const keepDate = new Date().toISOString().slice(0,10);
-  state = Object.assign({}, state, {
-    step:1, dbCode:"", dbName:"", dbCity:"", soName:"", asmName:"",
-    atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
-    haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
-    methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
-    meatMasala:"", kashmiriMirch:"", kalajeera:"",
-    lat:"", lng:"", address:"", photoDataUrl:"", dateOfAudit: keepDate
-  });
-  render();
-}
-
-/* ======================= INIT ======================= */
-checkVersion();
-render();
-</script>
-</body>
-</html>
