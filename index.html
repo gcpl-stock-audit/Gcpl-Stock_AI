@@ -1,336 +1,967 @@
-/*******************************************************
- * GCPL STOCK AUDIT — Backend (Apps Script)
- * Serves Index.html (legacy, optional) AND acts as a
- * JSON API for a standalone Index.html hosted on GitHub
- * Pages (fetch-based, no google.script.run dependency).
- *******************************************************/
-
-const SHEET_NAME = "GCPL STOCK AUDIT";
-const SPREADSHEET_ID = "1yTqTiNJYZjPmA7hyaa8NmuKsS1olpZs21ZgwLbEBnIk";
-
-// Separate sheet for AI-detected photo issues — NEVER touches the
-// main audit sheet/report above.
-const ISSUES_SHEET_NAME = "AI Photo Issues";
-
-// Fallback version if no Script Property is set yet.
-// To push a new version WITHOUT redeploying:
-//   Project Settings → Script Properties → set APP_VERSION = "1.0.1"
-const CURRENT_VERSION = "1.1.0";
-
-// Root Drive folder where all audit photos are stored.
-const PHOTO_ROOT_FOLDER_NAME = "GCPL Stock Audit Photos";
-
-/* ============ WEB APP ENTRY POINTS ============ */
-
-function doGet(e) {
-  const action = e && e.parameter && e.parameter.action;
-
-  if (action === "version") {
-    return jsonOutput({ ok: true, version: getAppVersion() });
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>GCPL Stock Audit</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+  :root{
+    --accent:#6f5bff;
+    --accent-2:#00d4b8;
+    --bg-1:#0f1229;
+    --bg-2:#1a1f4d;
+    --card:#ffffff;
+    --text-dark:#161832;
+    --text-mid:#5b5f7a;
+    --danger:#ff5470;
+    --ok:#00a892;
+    --radius:18px;
   }
-
-  if (action === "lastAudit") {
-    const dbCode = e.parameter.dbCode || "";
-    const last = getLastAuditInternal(dbCode);
-    return jsonOutput({ ok: true, last: last });
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  body{
+    margin:0;font-family:'Segoe UI',Roboto,-apple-system,sans-serif;
+    background:radial-gradient(circle at top,var(--bg-2),var(--bg-1) 70%);
+    min-height:100vh;color:var(--text-dark);padding-bottom:40px;
+    transition:background .4s;
   }
+  .topbar{display:flex;align-items:center;justify-content:space-between;padding:16px 16px 8px;color:#fff;}
+  .brand{display:flex;align-items:center;gap:10px;}
+  .brand-logo{width:36px;height:36px;border-radius:12px;background:linear-gradient(135deg,var(--accent),var(--accent-2));display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px;box-shadow:0 4px 18px rgba(111,91,255,.5);}
+  .brand-text h1{margin:0;font-size:16px;font-weight:700;}
+  .brand-text span{font-size:10.5px;opacity:.65;letter-spacing:.5px;}
+  .top-actions{display:flex;align-items:center;gap:8px;}
+  .icon-btn{width:34px;height:34px;border-radius:10px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);display:flex;align-items:center;justify-content:center;font-size:15px;cursor:pointer;color:#fff;}
+  .version-pill{font-size:10.5px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);padding:4px 9px;border-radius:20px;opacity:.85;}
 
-  // Legacy: still serves Index.html if opened directly via the /exec URL.
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('GCPL - Stock Audit')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
-}
+  .status-strip{margin:0 16px 10px;display:flex;gap:8px;}
+  .status-chip{flex:1;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:9px 12px;color:#fff;font-size:12px;display:flex;align-items:center;gap:8px;}
+  .status-chip .big{font-size:15px;font-weight:700;}
+  .status-chip small{display:block;opacity:.7;font-size:10px;}
 
-function doPost(e) {
-  try {
-    const body = JSON.parse(e.postData.contents);
-    const action = body.action;
-    const payload = body.payload || {};
+  .progress-wrap{margin:0 16px 14px;}
+  .progress-track{height:8px;border-radius:8px;background:rgba(255,255,255,.12);overflow:hidden;}
+  .progress-fill{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2));transition:width .35s;}
+  .progress-label{color:#fff;font-size:11px;opacity:.75;margin-top:5px;display:flex;justify-content:space-between;}
 
-    if (action === "submit") {
-      // UNCHANGED — main audit report flow, do not modify.
-      const result = submitFormInternal(payload);
-      return jsonOutput({ ok: true, result: result });
-    }
+  .stepper{display:flex;gap:6px;padding:0 16px 14px;}
+  .step-dot{flex:1;height:5px;border-radius:4px;background:rgba(255,255,255,.15);transition:.3s;}
+  .step-dot.active{background:linear-gradient(90deg,var(--accent),var(--accent-2));}
 
-    if (action === "uploadPhoto") {
-      const url = uploadPhotoInternal(payload);
-      return jsonOutput({ ok: true, photoUrl: url });
-    }
+  .card{background:var(--card);margin:0 16px 16px;border-radius:var(--radius);padding:22px 20px;box-shadow:0 20px 40px rgba(0,0,0,.35);animation:rise .35s ease;}
+  @keyframes rise{from{opacity:0;transform:translateY(14px);}to{opacity:1;transform:translateY(0);}}
+  .card h2{margin:0 0 4px;font-size:18px;}
+  .card p.sub{margin:0 0 16px;color:var(--text-mid);font-size:13px;}
 
-    if (action === "analyzePhoto") {
-      // Separate, independent path — writes only to ISSUES_SHEET_NAME.
-      const analysis = analyzePhotoInternal(payload);
-      return jsonOutput({ ok: true, analysis: analysis });
-    }
+  .last-audit-card{background:#f5f4ff;border:1px solid #e4e1ff;border-radius:14px;padding:12px 14px;margin-bottom:16px;font-size:12.5px;color:var(--text-mid);}
+  .last-audit-card b{color:var(--text-dark);}
 
-    return jsonOutput({ ok: false, error: "Unknown action: " + action });
-  } catch (err) {
-    console.error("doPost failed: " + err.message + "\n" + err.stack);
-    return jsonOutput({ ok: false, error: err.message });
-  }
-}
+  .field{margin-bottom:14px;}
+  .field label{display:block;font-size:12.5px;font-weight:600;color:var(--text-mid);margin-bottom:6px;}
+  .field input, .field select{width:100%;padding:12px 13px;border-radius:12px;border:1.5px solid #e7e8f2;font-size:14.5px;background:#fafaff;transition:.2s;}
+  .field input:focus, .field select:focus{outline:none;border-color:var(--accent);background:#fff;}
 
-function jsonOutput(obj) {
-  return ContentService.createTextOutput(JSON.stringify(obj))
-    .setMimeType(ContentService.MimeType.JSON);
-}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+  .section-label{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:var(--accent);margin:18px 0 10px;}
 
-// ⚠️ RUN THIS MANUALLY ONCE FROM THE APPS SCRIPT EDITOR (select this
-// function in the dropdown next to "Run", then click Run). This is the
-// most reliable way to force Google to show the Drive permission
-// consent screen — without it, DriveApp calls from doPost can silently
-// fail and photos won't save.
-function authorizeAccess() {
-  const folder = DriveApp.getRootFolder();
-  Logger.log("Drive access OK — root folder name: " + folder.getName());
-  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  Logger.log("Sheet access OK — spreadsheet name: " + ss.getName());
-}
+  .btn{width:100%;padding:14px;border:none;border-radius:14px;font-size:15px;font-weight:700;cursor:pointer;transition:.15s;}
+  .btn-primary{background:linear-gradient(135deg,var(--accent),#8b7bff);color:#fff;box-shadow:0 10px 24px rgba(111,91,255,.4);}
+  .btn-primary:active{transform:scale(.98);}
+  .btn-primary:disabled{opacity:.5;box-shadow:none;cursor:not-allowed;}
+  .btn-ghost{background:#f1f1f8;color:var(--text-dark);}
+  .btn-outline{background:#fff;color:var(--accent);border:1.5px solid var(--accent);}
+  .btn-row{display:flex;gap:10px;}
+  .btn-row .btn{flex:1;}
 
-function getAppVersion() {
-  const props = PropertiesService.getScriptProperties();
-  const v = props.getProperty("APP_VERSION");
-  return v || CURRENT_VERSION;
-}
+  .photo-box{border:2px dashed #d8d9ee;border-radius:16px;padding:24px 14px;text-align:center;color:var(--text-mid);position:relative;overflow:hidden;}
+  .photo-box.has-photo{border-style:solid;border-color:var(--accent-2);padding:0;}
+  .photo-box img{width:100%;display:block;border-radius:14px;}
+  .photo-icon{font-size:34px;margin-bottom:8px;}
+  .badge-req{display:inline-block;background:rgba(255,84,112,.1);color:var(--danger);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;margin-bottom:10px;}
+  .badge-ok{display:inline-block;background:rgba(0,212,184,.12);color:var(--ok);font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;margin-bottom:10px;}
+  .badge-warn{display:inline-block;background:rgba(255,159,10,.12);color:#b5730a;font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;margin-bottom:10px;}
+  input[type=file]{display:none;}
 
-/* ============ SHEET WRITE (MAIN AUDIT — DO NOT MODIFY) ============ */
+  .ai-card{border-radius:14px;padding:12px 14px;margin-top:12px;font-size:12.5px;display:flex;gap:10px;align-items:flex-start;}
+  .ai-card.severity-none, .ai-card.severity-low{background:#eafbf6;color:#0a6b56;}
+  .ai-card.severity-medium{background:#fff6e5;color:#8a5a00;}
+  .ai-card.severity-high{background:#fff0f1;color:#a11c30;}
 
-const HEADER_ROW = [
-  "Timestamp", "Date of Audit", "DB Code", "DB Name", "DB City/Town",
-  "SO Name", "ASM/ASE Name",
-  "ATTA (Bags ONLY)", "MAIDA (BAGS)", "SOOJI (BAGS)", "SATTU (BAGS)",
-  "BESAN (BAGS)", "DALIA (BAGS)", "OTHERS (BAGS)", "Spices total in BAGS",
-  "Haldi Powder (KGS)", "Chili Powder (KGS)", "Dhania Powder (KGS)",
-  "Jeera Powder (KGS)", "Jeera Whole (KGS)", "Panch Foron Whole (KGS)",
-  "Methi Whole (KGS)", "Ajawan Whole (KGS)", "Saunf Whole (KGS)",
-  "Sarson Whole (KGS)", "Shahi Garam Masala (KGS)", "Chicken Masala (KGS)",
-  "Meat Masala (KGS)", "Kashmiri Mirch (KGS)", "Kalajeera Whole (KGS)",
-  "Address", "Latitude", "Longitude", "Map Link", "Photo Link"
+  .loc-status{font-size:12.5px;color:var(--text-mid);margin-top:8px;display:flex;align-items:center;gap:6px;}
+  .dot-pulse{width:8px;height:8px;border-radius:50%;background:var(--accent-2);animation:pulse 1.2s infinite;}
+  @keyframes pulse{0%,100%{opacity:.4;}50%{opacity:1;}}
+
+  .review-row{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #f0f0f6;font-size:13.5px;gap:10px;}
+  .review-row span:first-child{color:var(--text-mid);white-space:nowrap;}
+  .review-row span:last-child{font-weight:600;text-align:right;}
+
+  .overlay{position:fixed;inset:0;background:rgba(10,12,30,.92);z-index:999;display:flex;align-items:center;justify-content:center;padding:24px;}
+  .overlay-card{background:#fff;border-radius:20px;padding:30px 24px;max-width:340px;text-align:center;}
+  .overlay-card .icon{font-size:40px;margin-bottom:10px;}
+  .overlay-card h3{margin:0 0 8px;}
+  .overlay-card p{color:var(--text-mid);font-size:13.5px;margin:0 0 20px;}
+
+  .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1a1f4d;color:#fff;padding:12px 20px;border-radius:30px;font-size:13.5px;box-shadow:0 10px 30px rgba(0,0,0,.3);z-index:1000;opacity:0;transition:.3s;pointer-events:none;max-width:88%;text-align:center;}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(-6px);}
+
+  .success-screen{text-align:center;padding:36px 20px;}
+  .success-screen .icon{width:76px;height:76px;border-radius:50%;background:linear-gradient(135deg,var(--accent-2),#00b89f);display:flex;align-items:center;justify-content:center;margin:0 auto 16px;font-size:36px;color:#fff;box-shadow:0 15px 30px rgba(0,212,184,.35);}
+
+  .spinner{width:16px;height:16px;border:2.5px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;display:inline-block;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;}
+  @keyframes spin{to{transform:rotate(360deg);}}
+
+  .loading-overlay{position:fixed;inset:0;background:rgba(15,18,41,.94);z-index:1200;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;gap:18px;}
+  .loading-ring{width:56px;height:56px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--accent-2);border-radius:50%;animation:spin .9s linear infinite;}
+  .loading-msg{font-size:14px;opacity:.85;text-align:center;padding:0 30px;}
+
+  .theme-panel{position:fixed;top:60px;right:16px;background:#fff;border-radius:16px;padding:14px;box-shadow:0 20px 40px rgba(0,0,0,.3);z-index:1100;width:180px;}
+  .theme-panel h4{margin:0 0 10px;font-size:12.5px;color:var(--text-mid);}
+  .swatch-row{display:flex;gap:8px;flex-wrap:wrap;}
+  .swatch{width:28px;height:28px;border-radius:50%;cursor:pointer;border:2px solid transparent;}
+  .swatch.active{border-color:#161832;}
+
+  .reports-list{max-height:60vh;overflow-y:auto;}
+  .report-item{display:flex;justify-content:space-between;align-items:center;padding:12px;border:1px solid #eee;border-radius:12px;margin-bottom:10px;}
+  .report-item .meta{font-size:12px;color:var(--text-mid);}
+  .report-item .meta b{color:var(--text-dark);display:block;font-size:13.5px;}
+  .mini-btn{padding:7px 11px;border-radius:9px;border:none;background:var(--accent);color:#fff;font-size:11.5px;font-weight:600;cursor:pointer;margin-left:6px;}
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <div class="brand-logo">G</div>
+    <div class="brand-text">
+      <h1>GCPL Stock Audit</h1>
+      <span>Field Audit App</span>
+    </div>
+  </div>
+  <div class="top-actions">
+    <div class="version-pill" id="versionPill">v...</div>
+    <div class="icon-btn" onclick="showReports()" title="My Reports">🗂️</div>
+    <div class="icon-btn" onclick="toggleThemePanel()" title="Theme">🎨</div>
+  </div>
+</div>
+
+<div class="status-strip" id="statusStrip"></div>
+<div class="progress-wrap" id="progressWrap"></div>
+<div class="stepper" id="stepper"></div>
+
+<div id="appRoot"></div>
+<div id="toast" class="toast"></div>
+<div id="themeLayer"></div>
+
+<script>
+/* ======================= CONFIG ======================= */
+const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
+const APP_VERSION = "1.1.0"; // keep in sync with Code.gs Script Property APP_VERSION
+
+const THEME_COLORS = [
+  {a:"#6f5bff", b:"#00d4b8", name:"Violet"},
+  {a:"#0ea5e9", b:"#22d3ee", name:"Sky"},
+  {a:"#f43f5e", b:"#fb923c", name:"Coral"},
+  {a:"#16a34a", b:"#84cc16", name:"Leaf"},
+  {a:"#9333ea", b:"#ec4899", name:"Berry"}
 ];
 
-function getSheet_() {
-  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  let sheet = ss.getSheetByName(SHEET_NAME);
-  if (!sheet) {
-    sheet = ss.insertSheet(SHEET_NAME);
-    sheet.appendRow(HEADER_ROW);
-  } else {
-    ensurePhotoLinkColumn_(sheet);
-  }
-  return sheet;
+/* ======================= STATE ======================= */
+let state = {
+  step: 1,
+  dateOfAudit: new Date().toISOString().slice(0,10),
+  dbCode:"", dbName:"", dbCity:"", soName:"", asmName:"",
+  atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
+  haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
+  methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
+  meatMasala:"", kashmiriMirch:"", kalajeera:"",
+  lat:"", lng:"", address:"",
+  weatherTemp:"", weatherDesc:"",
+  photoDataUrl:"",
+  aiAnalysis:null,
+  submitting:false,
+  lastAudit:null
+};
+const TOTAL_STEPS = 4;
+const QUANTITY_FIELDS = ["atta","maida","sooji","sattu","besan","dalia","others","spicesTotal",
+  "haldi","chili","dhania","jeeraPowder","jeeraWhole","panchForon","methi","ajwain","saunf",
+  "sarson","shahiGaramMasala","chickenMasala","meatMasala","kashmiriMirch","kalajeera"];
+const REQUIRED_FIELDS = ["dateOfAudit","dbCode","dbName","soName"];
+
+/* ======================= LOADING OVERLAY ======================= */
+function showLoading(messages){
+  hideLoading();
+  const div = document.createElement('div');
+  div.className = 'loading-overlay';
+  div.id = 'loadingOverlay';
+  div.innerHTML = `<div class="loading-ring"></div><div class="loading-msg" id="loadingMsg">${messages[0]}</div>`;
+  document.body.appendChild(div);
+  let i = 0;
+  div._interval = setInterval(()=>{
+    i = (i+1) % messages.length;
+    const el = document.getElementById('loadingMsg');
+    if (el) el.textContent = messages[i];
+  }, 1400);
+}
+function hideLoading(){
+  const el = document.getElementById('loadingOverlay');
+  if (el){ clearInterval(el._interval); el.remove(); }
 }
 
-function ensurePhotoLinkColumn_(sheet) {
-  const lastCol = sheet.getLastColumn();
-  if (lastCol === 0) {
-    sheet.appendRow(HEADER_ROW);
+/* ======================= TOAST ======================= */
+let toastTimer;
+function toast(msg){
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=> el.classList.remove('show'), 2800);
+}
+
+/* ======================= THEME ======================= */
+function applyTheme(a,b){
+  document.documentElement.style.setProperty('--accent', a);
+  document.documentElement.style.setProperty('--accent-2', b);
+  localStorage.setItem('gcpl_theme', JSON.stringify({a,b}));
+  render();
+}
+function loadTheme(){
+  const saved = localStorage.getItem('gcpl_theme');
+  if (saved){
+    try{ const t = JSON.parse(saved); applyTheme(t.a, t.b); }catch(e){}
+  }
+}
+function toggleThemePanel(){
+  const layer = document.getElementById('themeLayer');
+  if (layer.innerHTML){ layer.innerHTML = ""; return; }
+  const saved = localStorage.getItem('gcpl_theme');
+  const activeA = saved ? JSON.parse(saved).a : THEME_COLORS[0].a;
+  layer.innerHTML = `
+    <div class="theme-panel">
+      <h4>Choose accent color</h4>
+      <div class="swatch-row">
+        ${THEME_COLORS.map(c => `<div class="swatch ${c.a===activeA?'active':''}" style="background:linear-gradient(135deg,${c.a},${c.b})" onclick="applyTheme('${c.a}','${c.b}');toggleThemePanel();" title="${c.name}"></div>`).join('')}
+      </div>
+    </div>`;
+}
+
+/* ======================= VERSION CHECK ======================= */
+async function checkVersion(){
+  document.getElementById('versionPill').textContent = "v" + APP_VERSION;
+  try{
+    const res = await fetch(API_URL + "?action=version");
+    const data = await res.json();
+    if (data.ok && data.version && data.version !== APP_VERSION){
+      showForceUpdate(data.version);
+    }
+  }catch(err){ /* silent */ }
+}
+function showForceUpdate(latest){
+  const div = document.createElement('div');
+  div.className = 'overlay';
+  div.innerHTML = `
+    <div class="overlay-card">
+      <div class="icon">⬆️</div>
+      <h3>Update Available</h3>
+      <p>A newer version (v${latest}) is available. Please update before continuing your audit.</p>
+      <button class="btn btn-primary" onclick="forceReload()">Update Now</button>
+    </div>`;
+  document.body.appendChild(div);
+}
+function forceReload(){
+  window.location.href = window.location.pathname + "?_cb=" + Date.now();
+}
+
+/* ======================= FORCE LOCATION ======================= */
+function requestLocationForce(){
+  if (!navigator.geolocation){
+    toast("Location is not supported on this device/browser");
+    onLocationReady();
     return;
   }
-  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  if (headers.indexOf("Photo Link") === -1) {
-    sheet.getRange(1, lastCol + 1).setValue("Photo Link");
-  }
-}
 
-function submitForm(formData) {
-  return submitFormInternal(formData);
-}
-
-// UNCHANGED LOGIC — same fields, same order, same sheet, same columns.
-function submitFormInternal(formData) {
-  const sheet = getSheet_();
-
-  const lat = formData.lat || "";
-  const lng = formData.lng || "";
-  const address = formData.address || "Unavailable";
-  const mapLink = (lat && lng) ? ("https://www.google.com/maps?q=" + lat + "," + lng) : "";
-  const photoUrl = formData.photoUrl || "";
-
-  sheet.appendRow([
-    new Date(),
-    formData.dateOfAudit || "",
-    formData.dbCode || "",
-    formData.dbName || "",
-    formData.dbCity || "",
-    formData.soName || "",
-    formData.asmName || "",
-    formData.atta || "",
-    formData.maida || "",
-    formData.sooji || "",
-    formData.sattu || "",
-    formData.besan || "",
-    formData.dalia || "",
-    formData.others || "",
-    formData.spicesTotal || "",
-    formData.haldi || "",
-    formData.chili || "",
-    formData.dhania || "",
-    formData.jeeraPowder || "",
-    formData.jeeraWhole || "",
-    formData.panchForon || "",
-    formData.methi || "",
-    formData.ajwain || "",
-    formData.saunf || "",
-    formData.sarson || "",
-    formData.shahiGaramMasala || "",
-    formData.chickenMasala || "",
-    formData.meatMasala || "",
-    formData.kashmiriMirch || "",
-    formData.kalajeera || "",
-    address,
-    lat,
-    lng,
-    mapLink,
-    photoUrl
-  ]);
-
-  return "success";
-}
-
-/* ============ LAST AUDIT LOOKUP (READ-ONLY) ============ */
-
-function getLastAuditInternal(dbCode) {
-  if (!dbCode) return null;
-  const sheet = getSheet_();
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return null;
-
-  const lastCol = sheet.getLastColumn();
-  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
-  const data = sheet.getRange(2, 1, lastRow - 1, lastCol).getValues();
-
-  const dbCodeCol = headers.indexOf("DB Code");
-  const dateCol = headers.indexOf("Date of Audit");
-  if (dbCodeCol === -1) return null;
-
-  let found = null;
-  for (let i = data.length - 1; i >= 0; i--) {
-    if (String(data[i][dbCodeCol]).trim().toLowerCase() === String(dbCode).trim().toLowerCase()) {
-      found = data[i];
-      break;
-    }
-  }
-  if (!found) return null;
-
-  const result = {};
-  headers.forEach((h, idx) => { result[h] = found[idx]; });
-  // Normalize date field for display.
-  if (dateCol > -1 && found[dateCol] instanceof Date === false) {
-    result["Date of Audit"] = found[dateCol];
-  }
-  return result;
-}
-
-/* ============ PHOTO UPLOAD TO DRIVE ============ */
-
-function uploadPhotoInternal(payload) {
-  const dbCode = sanitizeForFileName_(payload.dbCode || "UnknownDB");
-  const soName = sanitizeForFileName_(payload.soName || "UnknownSO");
-  const dateOfAudit = sanitizeForFileName_(payload.dateOfAudit || Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd"));
-
-  const rootFolder = getOrCreateFolder_(DriveApp.getRootFolder(), PHOTO_ROOT_FOLDER_NAME);
-  const dbFolder = getOrCreateFolder_(rootFolder, dbCode);
-
-  const dataUrl = payload.imageBase64 || "";
-  const commaIdx = dataUrl.indexOf(",");
-  const base64Data = commaIdx > -1 ? dataUrl.substring(commaIdx + 1) : dataUrl;
-  const bytes = Utilities.base64Decode(base64Data);
-
-  const timeStamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "HHmmss");
-  const fileName = dbCode + "_" + soName + "_" + dateOfAudit + "_" + timeStamp + ".jpg";
-
-  const blob = Utilities.newBlob(bytes, "image/jpeg", fileName);
-  const file = dbFolder.createFile(blob);
-  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
-
-  return file.getUrl();
-}
-
-function getOrCreateFolder_(parent, name) {
-  const folders = parent.getFoldersByName(name);
-  if (folders.hasNext()) return folders.next();
-  return parent.createFolder(name);
-}
-
-function sanitizeForFileName_(str) {
-  return String(str).replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, "_").trim() || "NA";
-}
-
-/* ============ AI PHOTO ISSUE DETECTION (SEPARATE SHEET) ============ */
-// Uses Gemini's free-tier vision model. Requires a Script Property:
-//   GEMINI_API_KEY = <your free Gemini API key from aistudio.google.com>
-// Writes ONLY to ISSUES_SHEET_NAME — never touches the main audit sheet.
-
-function analyzePhotoInternal(payload) {
-  const apiKey = PropertiesService.getScriptProperties().getProperty("GEMINI_API_KEY");
-  if (!apiKey) {
-    return { skipped: true, reason: "GEMINI_API_KEY not configured" };
+  // Reuse a recent location for this browser session instead of asking again.
+  const cached = sessionStorage.getItem('gcpl_location');
+  if (cached){
+    try{
+      const c = JSON.parse(cached);
+      if (Date.now() - c.ts < 15 * 60 * 1000){ // 15 minutes
+        state.lat = c.lat; state.lng = c.lng;
+        state.address = c.address || "";
+        state.weatherTemp = c.weatherTemp || "";
+        state.weatherDesc = c.weatherDesc || "";
+        onLocationReady();
+        if (!state.address) fetchFullAddress();
+        if (state.weatherTemp === "") fetchWeather();
+        return;
+      }
+    }catch(e){ /* ignore bad cache */ }
   }
 
-  const dataUrl = payload.imageBase64 || "";
-  const commaIdx = dataUrl.indexOf(",");
-  const base64Data = commaIdx > -1 ? dataUrl.substring(commaIdx + 1) : dataUrl;
-
-  const prompt = "You are inspecting a warehouse/godown stock photo for a distributor audit. " +
-    "Look for issues such as: damaged or torn bags, poor/unsafe stacking, visible pest or " +
-    "water damage, expired-looking or dusty stock, blocked walkways, or mismatched/missing " +
-    "labels. Respond ONLY with strict JSON, no markdown, in this exact shape: " +
-    '{"hasIssues": true or false, "severity": "None" or "Low" or "Medium" or "High", ' +
-    '"summary": "one short sentence describing what you see"}';
-
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=" + apiKey;
-  const body = {
-    contents: [{
-      parts: [
-        { text: prompt },
-        { inline_data: { mime_type: "image/jpeg", data: base64Data } }
-      ]
-    }]
+  const getPosition = () => {
+    showLocationOverlay();
+    navigator.geolocation.getCurrentPosition(
+      (pos)=>{
+        removeLocationOverlay();
+        state.lat = pos.coords.latitude;
+        state.lng = pos.coords.longitude;
+        fetchWeather();
+        fetchFullAddress();
+        cacheLocation();
+        onLocationReady();
+      },
+      ()=>{ showLocationOverlay(true); },
+      { enableHighAccuracy:true, timeout:15000 }
+    );
   };
 
-  let resultObj = { hasIssues: false, severity: "None", summary: "Analysis unavailable" };
-  try {
-    const resp = UrlFetchApp.fetch(url, {
-      method: "post",
-      contentType: "application/json",
-      payload: JSON.stringify(body),
-      muteHttpExceptions: true
-    });
-    const json = JSON.parse(resp.getContentText());
-    const text = json.candidates && json.candidates[0] && json.candidates[0].content &&
-      json.candidates[0].content.parts && json.candidates[0].content.parts[0].text;
-    if (text) {
-      const cleaned = text.replace(/```json|```/g, "").trim();
-      resultObj = JSON.parse(cleaned);
+  // If the browser already granted permission, skip the "please allow"
+  // messaging and fetch silently — the browser itself won't re-prompt.
+  if (navigator.permissions && navigator.permissions.query){
+    navigator.permissions.query({ name: 'geolocation' }).then((status)=>{
+      if (status.state === 'granted'){
+        navigator.geolocation.getCurrentPosition(
+          (pos)=>{
+            state.lat = pos.coords.latitude;
+            state.lng = pos.coords.longitude;
+            fetchWeather();
+            fetchFullAddress();
+            cacheLocation();
+            onLocationReady();
+          },
+          ()=> getPosition(),
+          { enableHighAccuracy:true, timeout:15000 }
+        );
+      } else {
+        getPosition();
+      }
+    }).catch(getPosition);
+  } else {
+    getPosition();
+  }
+}
+function cacheLocation(){
+  sessionStorage.setItem('gcpl_location', JSON.stringify({
+    lat: state.lat, lng: state.lng, address: state.address,
+    weatherTemp: state.weatherTemp, weatherDesc: state.weatherDesc, ts: Date.now()
+  }));
+}
+function showLocationOverlay(denied){
+  let div = document.getElementById('locOverlay');
+  if (!div){
+    div = document.createElement('div');
+    div.id = 'locOverlay';
+    div.className = 'overlay';
+    document.body.appendChild(div);
+  }
+  div.innerHTML = `
+    <div class="overlay-card">
+      <div class="icon">📍</div>
+      <h3>${denied ? "Location Permission Needed" : "Enabling Location..."}</h3>
+      <p>${denied
+        ? "Location is required before you can start an audit. Please allow location access, then tap Retry."
+        : "Please allow location access when your browser asks — this is required to start the audit."}</p>
+      ${denied ? `<button class="btn btn-primary" onclick="requestLocationForce()">Retry</button>` : `<div class="loading-ring" style="margin:0 auto;"></div>`}
+    </div>`;
+}
+function removeLocationOverlay(){
+  const el = document.getElementById('locOverlay');
+  if (el) el.remove();
+}
+let appStarted = false;
+function onLocationReady(){
+  if (appStarted) { render(); return; }
+  appStarted = true;
+  render();
+}
+
+/* ======================= WEATHER ======================= */
+async function fetchWeather(){
+  try{
+    const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${state.lat}&longitude=${state.lng}&current_weather=true`);
+    const d = await r.json();
+    if (d.current_weather){
+      state.weatherTemp = Math.round(d.current_weather.temperature);
+      state.weatherDesc = weatherCodeToText(d.current_weather.weathercode);
+      renderStatusStrip();
     }
-  } catch (err) {
-    resultObj = { hasIssues: false, severity: "None", summary: "AI analysis failed: " + err.message };
-  }
-
-  logIssueToSheet_(payload, resultObj);
-  return resultObj;
+  }catch(e){ /* silent */ }
+}
+function weatherCodeToText(code){
+  const map = {0:"Clear",1:"Mostly Clear",2:"Partly Cloudy",3:"Cloudy",45:"Foggy",48:"Foggy",
+    51:"Light Drizzle",61:"Light Rain",63:"Rain",65:"Heavy Rain",71:"Snow",80:"Showers",
+    95:"Thunderstorm"};
+  return map[code] || "—";
 }
 
-function logIssueToSheet_(payload, analysis) {
-  const ss = SpreadsheetApp.openById(SPREADSHEET_ID);
-  let sheet = ss.getSheetByName(ISSUES_SHEET_NAME);
-  if (!sheet) {
-    sheet = ss.insertSheet(ISSUES_SHEET_NAME);
-    sheet.appendRow([
-      "Timestamp", "DB Code", "DB Name", "SO Name", "Date of Audit",
-      "Has Issues", "Severity", "Issue Summary", "Photo Link"
-    ]);
+/* ======================= FULL ADDRESS (FIXED) ======================= */
+async function fetchFullAddress(){
+  state.address = "Fetching address...";
+  renderIfPhotoStep();
+  try{
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${state.lat}&lon=${state.lng}&zoom=18&addressdetails=1`);
+    const d = await r.json();
+    if (d && d.address){
+      const a = d.address;
+      const parts = [
+        a.shop, a.amenity, a.building, a.house_number, a.road, a.neighbourhood,
+        a.suburb, a.village, a.town, a.city_district, a.city, a.county,
+        a.state, a.postcode, a.country
+      ].filter(Boolean);
+      const unique = parts.filter((p,i)=> p !== parts[i-1]);
+      state.address = unique.length ? unique.join(", ") : (d.display_name || "");
+    }
+    if (!state.address || state.address.length < 8){
+      await fetchAddressFallback();
+    }
+  }catch(e){
+    await fetchAddressFallback();
   }
-  sheet.appendRow([
-    new Date(),
-    payload.dbCode || "",
-    payload.dbName || "",
-    payload.soName || "",
-    payload.dateOfAudit || "",
-    analysis.hasIssues ? "YES" : "NO",
-    analysis.severity || "None",
-    analysis.summary || "",
-    payload.photoUrl || ""
-  ]);
+  cacheLocation();
+  renderIfPhotoStep();
 }
+async function fetchAddressFallback(){
+  try{
+    const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${state.lat}&longitude=${state.lng}&localityLanguage=en`);
+    const d = await r.json();
+    const parts = [d.locality, d.city, d.principalSubdivision, d.postcode, d.countryName].filter(Boolean);
+    state.address = parts.length ? parts.join(", ") : "Address unavailable";
+  }catch(e){
+    state.address = "Address unavailable";
+  }
+}
+function renderIfPhotoStep(){
+  if (state.step === 3 || state.step === 4) render();
+  else renderStatusStrip();
+}
+
+/* ======================= PHOTO CAPTURE + STAMP ======================= */
+function onPhotoSelected(input){
+  const file = input.files[0];
+  if (!file) return;
+  showLoading(["Processing your photo…", "Stamping audit details…"]);
+  const reader = new FileReader();
+  reader.onload = (e)=>{
+    const img = new Image();
+    img.onload = ()=>{
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+
+      const footerH = Math.max(96, Math.round(img.height * 0.13));
+      ctx.fillStyle = "rgba(0,0,0,0.62)";
+      ctx.fillRect(0, img.height - footerH, img.width, footerH);
+
+      const fontSize = Math.max(15, Math.round(img.width * 0.024));
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `bold ${fontSize}px sans-serif`;
+      ctx.textBaseline = "middle";
+      const padX = Math.round(img.width * 0.03);
+      const rowGap = footerH / 4;
+
+      const line1 = `DB Code: ${state.dbCode || "N/A"}  |  DB Name: ${state.dbName || "N/A"}`;
+      const line2 = `Photo by: ${state.soName || "N/A"}  •  Date: ${state.dateOfAudit || "N/A"}`;
+      const latStr = state.lat ? Number(state.lat).toFixed(5) : "N/A";
+      const lngStr = state.lng ? Number(state.lng).toFixed(5) : "N/A";
+      const line3 = `Lat: ${latStr}   Long: ${lngStr}`;
+      const line4 = (state.address || "").slice(0, 75);
+
+      ctx.fillText(line1, padX, img.height - footerH + rowGap*0.7);
+      ctx.font = `${Math.round(fontSize*0.85)}px sans-serif`;
+      ctx.fillText(line2, padX, img.height - footerH + rowGap*1.7);
+      ctx.fillText(line3, padX, img.height - footerH + rowGap*2.7);
+      ctx.font = `${Math.round(fontSize*0.7)}px sans-serif`;
+      ctx.fillText(line4, padX, img.height - footerH + rowGap*3.7);
+
+      state.photoDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      hideLoading();
+      render();
+      runAiAnalysis();
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function runAiAnalysis(){
+  state.aiAnalysis = { loading: true };
+  render();
+  try{
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "analyzePhoto",
+        payload: {
+          imageBase64: state.photoDataUrl,
+          dbCode: state.dbCode, dbName: state.dbName,
+          soName: state.soName, dateOfAudit: state.dateOfAudit
+        }
+      })
+    });
+    const data = await res.json();
+    state.aiAnalysis = data.ok ? data.analysis : { skipped: true };
+  }catch(e){
+    state.aiAnalysis = { skipped: true };
+  }
+  render();
+}
+
+/* ======================= LAST AUDIT LOOKUP ======================= */
+async function fetchLastAudit(){
+  if (!state.dbCode) return;
+  try{
+    const r = await fetch(`${API_URL}?action=lastAudit&dbCode=${encodeURIComponent(state.dbCode)}`);
+    const d = await r.json();
+    state.lastAudit = d.ok ? d.last : null;
+  }catch(e){ state.lastAudit = null; }
+  render();
+}
+
+/* ======================= COMPLETION % ======================= */
+function computeCompletion(){
+  const allFields = REQUIRED_FIELDS.concat(["dbCity","asmName"]).concat(QUANTITY_FIELDS);
+  const filled = allFields.filter(f => String(state[f]||"").trim() !== "").length;
+  let total = allFields.length + 1;
+  let done = filled + (state.photoDataUrl ? 1 : 0);
+  return Math.round((done/total)*100);
+}
+
+/* ======================= NAV ======================= */
+function goNext(){
+  if (state.step === 1){
+    if (!state.dbCode || !state.dbName || !state.soName){
+      toast("DB Code, DB Name and SO Name are required"); return;
+    }
+  }
+  if (state.step === 3){
+    if (!state.photoDataUrl){
+      toast("A live photo is mandatory before you continue"); return;
+    }
+  }
+  state.step = Math.min(TOTAL_STEPS, state.step + 1);
+  render();
+}
+function goBack(){
+  state.step = Math.max(1, state.step - 1);
+  render();
+}
+
+/* ======================= FAST AUTO-ADVANCE ======================= */
+let advanceTimer;
+function onQtyInput(key, el){
+  state[key] = el.value;
+  renderProgress();
+  clearTimeout(advanceTimer);
+  advanceTimer = setTimeout(()=>{
+    const inputs = Array.from(document.querySelectorAll('.qty-input'));
+    const idx = inputs.indexOf(el);
+    if (idx > -1 && idx < inputs.length - 1 && el.value !== ""){
+      inputs[idx+1].focus();
+      inputs[idx+1].select();
+    }
+  }, 550);
+}
+
+/* ======================= SUBMIT ======================= */
+async function submitAudit(){
+  if (state.submitting) return;
+  state.submitting = true; render();
+  showLoading(["Uploading your photo…", "Saving audit to the sheet…", "Almost done…"]);
+
+  try{
+    const photoRes = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "uploadPhoto",
+        payload: {
+          imageBase64: state.photoDataUrl,
+          dbCode: state.dbCode, dbName: state.dbName,
+          soName: state.soName, dateOfAudit: state.dateOfAudit
+        }
+      })
+    });
+    const photoData = await photoRes.json();
+    const photoUrl = photoData.ok ? photoData.photoUrl : "";
+    if (!photoData.ok){
+      console.error("Photo upload failed:", photoData.error);
+      toast("Photo upload to Drive failed (" + (photoData.error || "unknown error") + ") — report will be saved without a photo link");
+    }
+
+    const payload = Object.assign({}, state, { photoUrl });
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "submit", payload })
+    });
+    const data = await res.json();
+    if (data.ok){
+      generateAndStorePdf(photoUrl);
+      state.step = 5;
+    } else {
+      toast("Error: " + (data.error || "Submit failed"));
+    }
+  }catch(err){
+    toast("Network error — please try again");
+  }
+  hideLoading();
+  state.submitting = false;
+  render();
+}
+
+/* ======================= PDF REPORT ======================= */
+function generateAndStorePdf(photoUrl){
+  try{
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: "pt", format: "a4" });
+    const pageW = doc.internal.pageSize.getWidth();
+
+    doc.setFillColor(111,91,255);
+    doc.rect(0,0,pageW,70,'F');
+    doc.setTextColor(255,255,255);
+    doc.setFontSize(18);
+    doc.text("GCPL Stock Audit Report", 30, 32);
+    doc.setFontSize(10);
+    doc.text(`Generated: ${new Date().toLocaleString()}`, 30, 50);
+
+    let y = 100;
+    doc.setTextColor(20,20,40);
+    doc.setFontSize(12);
+
+    const infoRows = [
+      ["DB Code", state.dbCode], ["DB Name", state.dbName], ["DB City/Town", state.dbCity],
+      ["Date of Audit", state.dateOfAudit], ["SO Name", state.soName], ["ASM/ASE Name", state.asmName],
+      ["Location (Address)", state.address], ["Coordinates", `${state.lat}, ${state.lng}`]
+    ];
+    infoRows.forEach(([k,v])=>{
+      doc.setFont(undefined,'bold'); doc.text(String(k)+":", 30, y);
+      doc.setFont(undefined,'normal');
+      const lines = doc.splitTextToSize(String(v||"-"), pageW-180);
+      doc.text(lines, 180, y);
+      y += 16 * lines.length;
+    });
+
+    y += 10;
+    doc.setFillColor(0,212,184);
+    doc.rect(30, y, pageW-60, 22, 'F');
+    doc.setTextColor(255,255,255); doc.setFont(undefined,'bold');
+    doc.text("Stock Quantities", 38, y+15);
+    y += 34;
+    doc.setTextColor(20,20,40); doc.setFont(undefined,'normal');
+
+    const qtyLabels = {atta:"ATTA (Bags)",maida:"MAIDA (Bags)",sooji:"SOOJI (Bags)",sattu:"SATTU (Bags)",
+      besan:"BESAN (Bags)",dalia:"DALIA (Bags)",others:"OTHERS (Bags)",spicesTotal:"Spices Total (Bags)",
+      haldi:"Haldi Powder (Kgs)",chili:"Chili Powder (Kgs)",dhania:"Dhania Powder (Kgs)",
+      jeeraPowder:"Jeera Powder (Kgs)",jeeraWhole:"Jeera Whole (Kgs)",panchForon:"Panch Foron (Kgs)",
+      methi:"Methi Whole (Kgs)",ajwain:"Ajawan Whole (Kgs)",saunf:"Saunf Whole (Kgs)",
+      sarson:"Sarson Whole (Kgs)",shahiGaramMasala:"Shahi Garam Masala (Kgs)",
+      chickenMasala:"Chicken Masala (Kgs)",meatMasala:"Meat Masala (Kgs)",
+      kashmiriMirch:"Kashmiri Mirch (Kgs)",kalajeera:"Kalajeera Whole (Kgs)"};
+
+    let col = 0;
+    const colW = (pageW-60)/2;
+    QUANTITY_FIELDS.forEach((k)=>{
+      const val = state[k] || "0";
+      const x = 30 + (col%2)*colW;
+      doc.setFontSize(10);
+      doc.text(`${qtyLabels[k]}: ${val}`, x, y);
+      if (col%2 === 1) y += 15;
+      col++;
+    });
+    if (col%2===1) y += 15;
+
+    y += 20;
+    if (state.photoDataUrl){
+      if (y > 620){ doc.addPage(); y = 40; }
+      doc.setFont(undefined,'bold'); doc.setFontSize(12);
+      doc.text("Godown Photo:", 30, y); y += 10;
+      try{ doc.addImage(state.photoDataUrl, 'JPEG', 30, y, 220, 165); }catch(e){}
+      y += 180;
+    }
+
+    doc.setFontSize(9); doc.setTextColor(120,120,140);
+    doc.text("This is a system-generated stock audit report. Location captured via device GPS.", 30, 800);
+
+    const fileName = `StockAudit_${state.dbCode}_${state.dateOfAudit}.pdf`;
+    const pdfDataUrl = doc.output('datauristring');
+
+    const reports = JSON.parse(localStorage.getItem('gcpl_reports') || "[]");
+    reports.unshift({
+      fileName, dataUrl: pdfDataUrl, dbCode: state.dbCode, dbName: state.dbName,
+      date: state.dateOfAudit, createdAt: Date.now()
+    });
+    localStorage.setItem('gcpl_reports', JSON.stringify(reports.slice(0,30)));
+
+    doc.save(fileName);
+    state._lastPdf = { fileName, pdfDataUrl };
+  }catch(e){
+    toast("PDF generation failed — you can regenerate it from My Reports later");
+  }
+}
+
+function dataUrlToBlob(dataUrl){
+  const [header, base64] = dataUrl.split(',');
+  const mime = header.match(/:(.*?);/)[1];
+  const bin = atob(base64);
+  const arr = new Uint8Array(bin.length);
+  for (let i=0;i<bin.length;i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
+
+async function shareReport(dataUrl, fileName){
+  try{
+    const blob = dataUrlToBlob(dataUrl);
+    const file = new File([blob], fileName, { type: 'application/pdf' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })){
+      await navigator.share({ files: [file], title: 'Stock Audit Report', text: 'GCPL Stock Audit Report' });
+    } else {
+      toast("Sharing not supported on this browser — downloading instead");
+      downloadReport(dataUrl, fileName);
+    }
+  }catch(e){ /* user cancelled or unsupported */ }
+}
+function downloadReport(dataUrl, fileName){
+  const a = document.createElement('a');
+  a.href = dataUrl; a.download = fileName;
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+/* ======================= MY REPORTS ======================= */
+function showReports(){
+  const reports = JSON.parse(localStorage.getItem('gcpl_reports') || "[]");
+  const root = document.getElementById('appRoot');
+  document.getElementById('themeLayer').innerHTML = "";
+  root.innerHTML = `
+    <div class="card">
+      <h2>My Reports</h2>
+      <p class="sub">Previously generated audit PDFs, saved on this device</p>
+      <div class="reports-list">
+        ${reports.length === 0 ? '<p class="sub">No reports yet — submit an audit to generate one.</p>' :
+          reports.map((r,i)=>`
+            <div class="report-item">
+              <div class="meta"><b>${r.dbCode} — ${r.dbName||''}</b>${r.date||''}</div>
+              <div>
+                <button class="mini-btn" onclick='downloadReport(${JSON.stringify(r.dataUrl)},${JSON.stringify(r.fileName)})'>Download</button>
+                <button class="mini-btn" onclick='shareReport(${JSON.stringify(r.dataUrl)},${JSON.stringify(r.fileName)})'>Share</button>
+              </div>
+            </div>`).join('')}
+      </div>
+      <button class="btn btn-ghost" style="margin-top:14px;" onclick="render()">Back to Audit</button>
+    </div>`;
+}
+
+/* ======================= FIELD BINDING ======================= */
+function bind(key){ return `oninput="state.${key}=this.value;renderProgress();"`; }
+
+/* ======================= RENDER ======================= */
+function render(){
+  renderStepper();
+  renderProgress();
+  renderStatusStrip();
+  const root = document.getElementById('appRoot');
+  if (state.step === 1) root.innerHTML = stepDetails();
+  else if (state.step === 2) root.innerHTML = stepQuantities();
+  else if (state.step === 3) root.innerHTML = stepPhoto();
+  else if (state.step === 4) root.innerHTML = stepReview();
+  else if (state.step === 5) root.innerHTML = stepSuccess();
+}
+
+function renderStatusStrip(){
+  const strip = document.getElementById('statusStrip');
+  if (!strip) return;
+  if (state.step >= 5){ strip.innerHTML = ""; return; }
+  strip.innerHTML = `
+    <div class="status-chip">
+      <span>📍</span>
+      <div><div class="big">${state.lat ? "Located" : "Locating…"}</div><small>${(state.address||"Fetching address…").slice(0,34)}</small></div>
+    </div>
+    <div class="status-chip">
+      <span>🌤️</span>
+      <div><div class="big">${state.weatherTemp !== "" ? state.weatherTemp + "°C" : "—"}</div><small>${state.weatherDesc || "Weather"}</small></div>
+    </div>`;
+}
+
+function renderProgress(){
+  const wrap = document.getElementById('progressWrap');
+  if (!wrap) return;
+  if (state.step >= 5){ wrap.innerHTML = ""; return; }
+  const pct = computeCompletion();
+  wrap.innerHTML = `
+    <div class="progress-track"><div class="progress-fill" style="width:${pct}%;"></div></div>
+    <div class="progress-label"><span>Audit Completion</span><span>${pct}%</span></div>`;
+}
+
+function renderStepper(){
+  const s = document.getElementById('stepper');
+  if (state.step >= 5){ s.innerHTML = ""; return; }
+  s.innerHTML = "";
+  for (let i=1;i<=TOTAL_STEPS;i++){
+    const d = document.createElement('div');
+    d.className = 'step-dot' + (i <= state.step ? ' active' : '');
+    s.appendChild(d);
+  }
+}
+
+function stepDetails(){
+  return `
+  <div class="card">
+    <h2>Audit Details</h2>
+    <p class="sub">Enter distributor and audit basics</p>
+    ${state.lastAudit ? `
+      <div class="last-audit-card">
+        <b>Last audit for this DB:</b> ${state.lastAudit["Date of Audit"] || "—"}<br/>
+        ATTA: <b>${state.lastAudit["ATTA (Bags ONLY)"]||0}</b> · MAIDA: <b>${state.lastAudit["MAIDA (BAGS)"]||0}</b> · SOOJI: <b>${state.lastAudit["SOOJI (BAGS)"]||0}</b>
+      </div>` : ''}
+    <div class="field"><label>Date of Audit</label>
+      <input type="date" value="${state.dateOfAudit}" ${bind('dateOfAudit')} /></div>
+    <div class="field"><label>DB Code *</label>
+      <input type="text" value="${state.dbCode}" ${bind('dbCode')} onblur="fetchLastAudit()" placeholder="e.g. 1002035" /></div>
+    <div class="field"><label>DB Name *</label>
+      <input type="text" value="${state.dbName}" ${bind('dbName')} placeholder="Distributor name" /></div>
+    <div class="field"><label>DB City/Town</label>
+      <input type="text" value="${state.dbCity}" ${bind('dbCity')} /></div>
+    <div class="field"><label>SO Name *</label>
+      <input type="text" value="${state.soName}" ${bind('soName')} /></div>
+    <div class="field"><label>ASM/ASE Name</label>
+      <input type="text" value="${state.asmName}" ${bind('asmName')} /></div>
+    <button class="btn btn-primary" onclick="goNext()">Continue</button>
+  </div>`;
+}
+
+function stepQuantities(){
+  const bags = [["atta","ATTA (Bags)"],["maida","MAIDA (Bags)"],["sooji","SOOJI (Bags)"],
+    ["sattu","SATTU (Bags)"],["besan","BESAN (Bags)"],["dalia","DALIA (Bags)"],
+    ["others","OTHERS (Bags)"],["spicesTotal","Spices Total (Bags)"]];
+  const spices = [["haldi","Haldi Powder (Kgs)"],["chili","Chili Powder (Kgs)"],
+    ["dhania","Dhania Powder (Kgs)"],["jeeraPowder","Jeera Powder (Kgs)"],
+    ["jeeraWhole","Jeera Whole (Kgs)"],["panchForon","Panch Foron Whole (Kgs)"],
+    ["methi","Methi Whole (Kgs)"],["ajwain","Ajawan Whole (Kgs)"],["saunf","Saunf Whole (Kgs)"],
+    ["sarson","Sarson Whole (Kgs)"],["shahiGaramMasala","Shahi Garam Masala (Kgs)"],
+    ["chickenMasala","Chicken Masala (Kgs)"],["meatMasala","Meat Masala (Kgs)"],
+    ["kashmiriMirch","Kashmiri Mirch (Kgs)"],["kalajeera","Kalajeera Whole (Kgs)"]];
+
+  const field = ([k,label]) => `
+    <div class="field"><label>${label}</label>
+      <input class="qty-input" type="number" min="0" inputmode="decimal" value="${state[k]}"
+        oninput="onQtyInput('${k}', this)" placeholder="0" /></div>`;
+
+  return `
+  <div class="card">
+    <h2>Stock Quantities</h2>
+    <p class="sub">Enter bag and spice quantities — the app auto-advances to the next field as you type</p>
+    <div class="section-label">Bags</div>
+    <div class="grid2">${bags.map(field).join('')}</div>
+    <div class="section-label">Spices (Kgs)</div>
+    <div class="grid2">${spices.map(field).join('')}</div>
+    <div class="btn-row">
+      <button class="btn btn-ghost" onclick="goBack()">Back</button>
+      <button class="btn btn-primary" onclick="goNext()">Continue</button>
+    </div>
+  </div>`;
+}
+
+function aiCardHtml(){
+  if (!state.aiAnalysis) return '';
+  if (state.aiAnalysis.loading) return `<div class="ai-card severity-low"><span>🤖</span><span><span class="spinner" style="border-top-color:#0a6b56;border-color:rgba(10,107,86,.3);"></span>Analyzing godown photo…</span></div>`;
+  if (state.aiAnalysis.skipped) return '';
+  const sev = (state.aiAnalysis.severity || "None").toLowerCase();
+  return `<div class="ai-card severity-${sev}"><span>🤖</span><span><b>AI Check (${state.aiAnalysis.severity || 'None'}):</b> ${state.aiAnalysis.summary || 'No issues detected'}</span></div>`;
+}
+
+function stepPhoto(){
+  return `
+  <div class="card">
+    <h2>Live Photo</h2>
+    <p class="sub">A live camera photo is mandatory — gallery upload is not allowed</p>
+
+    ${state.photoDataUrl ? '<span class="badge-ok">✓ Photo captured</span>' : '<span class="badge-req">Required</span>'}
+
+    <label for="photoInput">
+      <div class="photo-box ${state.photoDataUrl ? 'has-photo':''}">
+        ${state.photoDataUrl
+          ? `<img src="${state.photoDataUrl}" />`
+          : `<div class="photo-icon">📷</div><div>Tap to open camera</div>`}
+      </div>
+    </label>
+    <input id="photoInput" type="file" accept="image/*" capture="environment"
+      onchange="onPhotoSelected(this)" />
+
+    ${aiCardHtml()}
+
+    <div class="loc-status">
+      <span class="dot-pulse"></span>
+      ${state.lat ? `Location captured (${Number(state.lat).toFixed(4)}, ${Number(state.lng).toFixed(4)})` : 'Fetching location…'}
+    </div>
+    <div class="loc-status">📍 ${state.address || "Fetching address…"}</div>
+
+    <div class="btn-row" style="margin-top:18px;">
+      <button class="btn btn-ghost" onclick="goBack()">Back</button>
+      <button class="btn btn-primary" onclick="goNext()">Continue</button>
+    </div>
+  </div>`;
+}
+
+function stepReview(){
+  const rows = [
+    ["Date", state.dateOfAudit], ["DB Code", state.dbCode], ["DB Name", state.dbName],
+    ["City", state.dbCity], ["SO Name", state.soName], ["ASM/ASE", state.asmName],
+    ["Location", state.address || "—"], ["Weather", state.weatherTemp !== "" ? `${state.weatherTemp}°C, ${state.weatherDesc}` : "—"]
+  ];
+  return `
+  <div class="card">
+    <h2>Review & Submit</h2>
+    <p class="sub">Please confirm everything is correct</p>
+    ${rows.map(([k,v])=>`<div class="review-row"><span>${k}</span><span>${v||'—'}</span></div>`).join('')}
+    ${aiCardHtml()}
+    ${state.photoDataUrl ? `<img src="${state.photoDataUrl}" style="width:100%;border-radius:12px;margin-top:14px;" />` : ''}
+    <div class="btn-row" style="margin-top:18px;">
+      <button class="btn btn-ghost" onclick="goBack()" ${state.submitting?'disabled':''}>Back</button>
+      <button class="btn btn-primary" onclick="submitAudit()" ${state.submitting?'disabled':''}>
+        ${state.submitting ? '<span class="spinner"></span>Submitting…' : 'Submit Audit'}
+      </button>
+    </div>
+  </div>`;
+}
+
+function stepSuccess(){
+  const pdf = state._lastPdf;
+  return `
+  <div class="card success-screen">
+    <div class="icon">✓</div>
+    <h2>Audit Submitted</h2>
+    <p class="sub">Your report and photo have been saved successfully. A PDF report has also been saved to your device.</p>
+    ${pdf ? `
+      <div class="btn-row" style="margin-bottom:12px;">
+        <button class="btn btn-outline" onclick='downloadReport(${JSON.stringify(pdf.pdfDataUrl)},${JSON.stringify(pdf.fileName)})'>Download PDF</button>
+        <button class="btn btn-outline" onclick='shareReport(${JSON.stringify(pdf.pdfDataUrl)},${JSON.stringify(pdf.fileName)})'>Share PDF</button>
+      </div>` : ''}
+    <button class="btn btn-primary" onclick="resetForm()">Start New Audit</button>
+  </div>`;
+}
+
+function resetForm(){
+  const keepDate = new Date().toISOString().slice(0,10);
+  const lat = state.lat, lng = state.lng, address = state.address;
+  const wt = state.weatherTemp, wd = state.weatherDesc;
+  state = Object.assign({}, state, {
+    step:1, dbCode:"", dbName:"", dbCity:"", soName:"", asmName:"",
+    atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
+    haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
+    methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
+    meatMasala:"", kashmiriMirch:"", kalajeera:"",
+    photoDataUrl:"", aiAnalysis:null, dateOfAudit: keepDate,
+    lat, lng, address, weatherTemp:wt, weatherDesc:wd, lastAudit:null
+  });
+  render();
+}
+
+/* ======================= INIT ======================= */
+loadTheme();
+checkVersion();
+requestLocationForce();
+render();
+</script>
+</body>
+</html>
