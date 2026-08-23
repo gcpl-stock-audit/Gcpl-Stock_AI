@@ -110,8 +110,16 @@
   .spinner{width:16px;height:16px;border:2.5px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;display:inline-block;animation:spin .7s linear infinite;vertical-align:middle;margin-right:8px;}
   @keyframes spin{to{transform:rotate(360deg);}}
 
-  .loading-overlay{position:fixed;inset:0;background:rgba(15,18,41,.94);z-index:1200;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;gap:18px;}
+  .loading-overlay{position:fixed;inset:0;background:rgba(15,18,41,.96);z-index:1200;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;gap:16px;}
   .loading-ring{width:56px;height:56px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--accent-2);border-radius:50%;animation:spin .9s linear infinite;}
+  .loader-orb{position:relative;width:92px;height:92px;display:flex;align-items:center;justify-content:center;}
+  .loader-orb .ring{position:absolute;inset:0;border-radius:50%;border:3.5px solid transparent;}
+  .loader-orb .ring1{border-top-color:var(--accent-2);animation:spin 1.1s linear infinite;}
+  .loader-orb .ring2{inset:12px;border-right-color:var(--accent);animation:spin 1.6s linear infinite reverse;}
+  .loader-orb .ring3{inset:24px;border-bottom-color:#fff;opacity:.5;animation:spin 2.2s linear infinite;}
+  .loader-orb .pct{position:relative;font-size:15px;font-weight:800;letter-spacing:.5px;}
+  .loading-bar-track{width:220px;height:6px;border-radius:6px;background:rgba(255,255,255,.15);overflow:hidden;margin-top:4px;}
+  .loading-bar-fill{height:100%;border-radius:6px;background:linear-gradient(90deg,var(--accent),var(--accent-2));transition:width .3s ease;}
   .loading-msg{font-size:14px;opacity:.85;text-align:center;padding:0 30px;}
 
   .theme-panel{position:fixed;top:60px;right:16px;background:#fff;border-radius:16px;padding:14px;box-shadow:0 20px 40px rgba(0,0,0,.3);z-index:1100;width:180px;}
@@ -155,7 +163,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.2.0"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.3.0"; // keep in sync with Code.gs Script Property APP_VERSION
 
 const THEME_COLORS = [
   {a:"#6f5bff", b:"#00d4b8", name:"Violet"},
@@ -187,16 +195,93 @@ const QUANTITY_FIELDS = ["atta","maida","sooji","sattu","besan","dalia","others"
   "sarson","shahiGaramMasala","chickenMasala","meatMasala","kashmiriMirch","kalajeera"];
 const REQUIRED_FIELDS = ["dateOfAudit","dbCode","dbName","soName"];
 
-// Guided multi-angle capture — fast, deterministic labels (no extra AI
-// round-trip needed to "name" the view) so capture stays quick, while
-// still auto-printing a clear view label on every photo as requested.
+// Only 2 photos now: the wide godown view is mandatory, the product
+// rack view is optional. Deterministic labels print instantly (no
+// extra AI round-trip needed to "name" the view), keeping capture fast.
 const PHOTO_VIEWS = [
-  { key:"entrance", label:"Godown Entrance", instruction:"Stand at the entrance and capture the entry point of the godown." },
-  { key:"wide", label:"Complete Godown (Wide View)", instruction:"Step back, zoom out, and capture the entire godown in one frame." },
-  { key:"frontRack", label:"Front Rack View", instruction:"Face the front-most rack/stack and capture it clearly." },
-  { key:"racking", label:"Product Racking View", instruction:"Capture how products are stacked — focus on organization, labels and stacking." }
+  { key:"wide", label:"Complete Godown (Wide View)", mandatory:true },
+  { key:"productRack", label:"Product Rack View", mandatory:false }
 ];
 
+// Guide text shown to the SO before each capture, in their chosen
+// language. Persisted in localStorage so it's remembered next time.
+const GUIDE_LANGUAGES = [
+  { code:"en", name:"English" },
+  { code:"hinglish", name:"Hinglish" },
+  { code:"hi", name:"हिंदी" },
+  { code:"bn", name:"বাংলা" },
+  { code:"or", name:"ଓଡ଼ିଆ" },
+  { code:"mr", name:"मराठी" },
+  { code:"gu", name:"ગુજરાતી" },
+  { code:"ta", name:"தமிழ்" },
+  { code:"te", name:"తెలుగు" },
+  { code:"kn", name:"ಕನ್ನಡ" },
+  { code:"pa", name:"ਪੰਜਾਬੀ" }
+];
+const GUIDE_TEXT = {
+  en: {
+    wide: "Step back, zoom out, and capture the entire godown in one frame.",
+    productRack: "Capture how products are stacked on the rack — focus on organization and labels.",
+    tap: "Tap to open camera", skip: "Skip (optional)"
+  },
+  hinglish: {
+    wide: "Peeche hatkar, zoom OUT karke pura godown ek hi frame me lo.",
+    productRack: "Product rack kaise stack kiya gaya hai uski photo lo — organization aur labels dikhne chahiye.",
+    tap: "Camera kholne ke liye tap karein", skip: "Skip karein (optional)"
+  },
+  hi: {
+    wide: "पीछे हटकर, ज़ूम आउट करके पूरे गोदाम को एक ही फ्रेम में कैद करें।",
+    productRack: "रैक पर उत्पाद किस तरह रखे गए हैं उसकी फोटो लें — व्यवस्था और लेबल साफ़ दिखने चाहिए।",
+    tap: "कैमरा खोलने के लिए टैप करें", skip: "छोड़ें (वैकल्पिक)"
+  },
+  bn: {
+    wide: "পিছনে সরে, জুম আউট করে পুরো গুদামটি একটি ফ্রেমে ধরুন।",
+    productRack: "র‍্যাকে পণ্যগুলো কীভাবে সাজানো আছে তার ছবি তুলুন — গোছানো ও লেবেল স্পষ্ট দেখাতে হবে।",
+    tap: "ক্যামেরা খুলতে ট্যাপ করুন", skip: "এড়িয়ে যান (ঐচ্ছিক)"
+  },
+  or: {
+    wide: "ପଛକୁ ଯାଇ, ଜୁମ୍ ଆଉଟ୍ କରି ସମ୍ପୂର୍ଣ୍ଣ ଗୋଦାମକୁ ଏକ ଫ୍ରେମ୍‌ରେ ଧରନ୍ତୁ।",
+    productRack: "ରାକ୍‌ରେ ଉତ୍ପାଦଗୁଡ଼ିକ କିପରି ସଜାଯାଇଛି ତାହାର ଫଟୋ ନିଅନ୍ତୁ — ସଜାଡ଼ା ଏବଂ ଲେବଲ୍ ସ୍ପଷ୍ଟ ଦେଖାଯିବା ଉଚିତ୍।",
+    tap: "କ୍ୟାମେରା ଖୋଲିବାକୁ ଟାପ୍ କରନ୍ତୁ", skip: "ଛାଡ଼ନ୍ତୁ (ଇଚ୍ଛାଧୀନ)"
+  },
+  mr: {
+    wide: "मागे सरकून, झूम आउट करून संपूर्ण गोदाम एका फ्रेममध्ये टिपा.",
+    productRack: "रॅकवर उत्पादने कशी रचली आहेत याचा फोटो घ्या — मांडणी आणि लेबल्स स्पष्ट दिसावीत.",
+    tap: "कॅमेरा उघडण्यासाठी टॅप करा", skip: "वगळा (ऐच्छिक)"
+  },
+  gu: {
+    wide: "પાછળ ખસીને, ઝૂમ આઉટ કરીને આખું ગોડાઉન એક ફ્રેમમાં કેપ્ચર કરો.",
+    productRack: "રેક પર પ્રોડક્ટ્સ કેવી રીતે ગોઠવાયેલા છે તેનો ફોટો લો — ગોઠવણ અને લેબલ સ્પષ્ટ દેખાવા જોઈએ.",
+    tap: "કેમેરા ખોલવા ટેપ કરો", skip: "છોડો (વૈકલ્પિક)"
+  },
+  ta: {
+    wide: "பின்னால் நகர்ந்து, zoom out செய்து முழு கிடங்கையும் ஒரே frame-இல் படம் எடுக்கவும்.",
+    productRack: "அலமாரியில் பொருட்கள் எவ்வாறு அடுக்கப்பட்டுள்ளன என்பதைப் புகைப்படம் எடுக்கவும்.",
+    tap: "கேமராவைத் திறக்க தட்டவும்", skip: "தவிர்க்கவும் (விருப்பம்)"
+  },
+  te: {
+    wide: "వెనక్కి జరిగి, జూమ్ అవుట్ చేసి మొత్తం గోడౌన్‌ని ఒకే ఫ్రేమ్‌లో బంధించండి.",
+    productRack: "ర్యాక్‌పై ఉత్పత్తులు ఎలా పేర్చబడ్డాయో ఫోటో తీయండి — అమరిక, లేబుళ్లు స్పష్టంగా కనిపించాలి.",
+    tap: "కెమెరా తెరవడానికి నొక్కండి", skip: "దాటవేయండి (ఐచ్ఛికం)"
+  },
+  kn: {
+    wide: "ಹಿಂದೆ ಸರಿದು, ಝೂಮ್ ಔಟ್ ಮಾಡಿ ಇಡೀ ಗೋದಾಮನ್ನು ಒಂದೇ ಫ್ರೇಮ್‌ನಲ್ಲಿ ಸೆರೆಹಿಡಿಯಿರಿ.",
+    productRack: "ರ್ಯಾಕ್‌ನಲ್ಲಿ ಉತ್ಪನ್ನಗಳನ್ನು ಹೇಗೆ ಜೋಡಿಸಲಾಗಿದೆ ಎಂಬುದರ ಫೋಟೋ ತೆಗೆಯಿರಿ.",
+    tap: "ಕ್ಯಾಮೆರಾ ತೆರೆಯಲು ಟ್ಯಾಪ್ ಮಾಡಿ", skip: "ಬಿಟ್ಟುಬಿಡಿ (ಐಚ್ಛಿಕ)"
+  },
+  pa: {
+    wide: "ਪਿੱਛੇ ਹਟ ਕੇ, ਜ਼ੂਮ ਆਊਟ ਕਰਕੇ ਪੂਰੇ ਗੋਦਾਮ ਨੂੰ ਇੱਕ ਹੀ ਫਰੇਮ ਵਿੱਚ ਕੈਦ ਕਰੋ।",
+    productRack: "ਰੈਕ 'ਤੇ ਉਤਪਾਦ ਕਿਵੇਂ ਰੱਖੇ ਗਏ ਹਨ ਇਸਦੀ ਫੋਟੋ ਲਓ — ਵਿਵਸਥਾ ਅਤੇ ਲੇਬਲ ਸਪਸ਼ਟ ਦਿਖਣੇ ਚਾਹੀਦੇ ਹਨ।",
+    tap: "ਕੈਮਰਾ ਖੋਲ੍ਹਣ ਲਈ ਟੈਪ ਕਰੋ", skip: "ਛੱਡੋ (ਵਿਕਲਪਿਕ)"
+  }
+};
+function loadGuideLang(){
+  return localStorage.getItem('gcpl_guide_lang') || 'en';
+}
+function setGuideLang(code){
+  localStorage.setItem('gcpl_guide_lang', code);
+  render();
+}
 
 /* ======================= LOADING OVERLAY ======================= */
 function showLoading(messages){
@@ -204,18 +289,49 @@ function showLoading(messages){
   const div = document.createElement('div');
   div.className = 'loading-overlay';
   div.id = 'loadingOverlay';
-  div.innerHTML = `<div class="loading-ring"></div><div class="loading-msg" id="loadingMsg">${messages[0]}</div>`;
+  div.innerHTML = `
+    <div class="loader-orb">
+      <div class="ring ring1"></div>
+      <div class="ring ring2"></div>
+      <div class="ring ring3"></div>
+      <div class="pct" id="loadingPct">0%</div>
+    </div>
+    <div class="loading-msg" id="loadingMsg">${messages[0]}</div>
+    <div class="loading-bar-track"><div class="loading-bar-fill" id="loadingBarFill" style="width:0%;"></div></div>`;
   document.body.appendChild(div);
+
   let i = 0;
   div._interval = setInterval(()=>{
     i = (i+1) % messages.length;
     const el = document.getElementById('loadingMsg');
     if (el) el.textContent = messages[i];
   }, 1400);
+
+  // Simulated progress — eases toward 92% and holds, then hideLoading()
+  // jumps it to 100% right before removal so it always feels complete,
+  // never stuck or misleading about real completion.
+  let pct = 0;
+  div._progressInterval = setInterval(()=>{
+    pct += (92 - pct) * 0.12 + 0.4;
+    if (pct > 92) pct = 92;
+    const p = Math.round(pct);
+    const pctEl = document.getElementById('loadingPct');
+    const barEl = document.getElementById('loadingBarFill');
+    if (pctEl) pctEl.textContent = p + '%';
+    if (barEl) barEl.style.width = p + '%';
+  }, 220);
 }
 function hideLoading(){
   const el = document.getElementById('loadingOverlay');
-  if (el){ clearInterval(el._interval); el.remove(); }
+  if (el){
+    const pctEl = document.getElementById('loadingPct');
+    const barEl = document.getElementById('loadingBarFill');
+    if (pctEl) pctEl.textContent = '100%';
+    if (barEl) barEl.style.width = '100%';
+    clearInterval(el._interval);
+    clearInterval(el._progressInterval);
+    setTimeout(()=> el.remove(), 150);
+  }
 }
 
 /* ======================= TOAST ======================= */
@@ -504,7 +620,15 @@ function prevPhotoView(){
   }
 }
 function allPhotosCaptured(){
-  return PHOTO_VIEWS.every(v => state.photos[v.key] && state.photos[v.key].dataUrl);
+  return PHOTO_VIEWS.filter(v => v.mandatory).every(v => state.photos[v.key] && state.photos[v.key].dataUrl);
+}
+function skipCurrentPhotoView(){
+  if (state.currentPhotoView < PHOTO_VIEWS.length - 1){
+    state.currentPhotoView++;
+  } else {
+    goNext();
+  }
+  render();
 }
 
 async function runAiAnalysis(viewKey){
@@ -550,9 +674,9 @@ async function fetchLastAudit(){
 function computeCompletion(){
   const allFields = REQUIRED_FIELDS.concat(["dbCity","asmName"]).concat(QUANTITY_FIELDS);
   const filled = allFields.filter(f => String(state[f]||"").trim() !== "").length;
-  const photosDone = PHOTO_VIEWS.filter(v => state.photos[v.key] && state.photos[v.key].dataUrl).length;
-  const total = allFields.length + PHOTO_VIEWS.length;
-  const done = filled + photosDone;
+  const mandatoryPhotoDone = state.photos.wide && state.photos.wide.dataUrl ? 1 : 0;
+  const total = allFields.length + 1;
+  const done = filled + mandatoryPhotoDone;
   return Math.round((done/total)*100);
 }
 
@@ -565,7 +689,7 @@ function goNext(){
   }
   if (state.step === 3){
     if (!allPhotosCaptured()){
-      toast("All 4 godown views are mandatory before you continue"); return;
+      toast("The complete godown (wide view) photo is mandatory before you continue"); return;
     }
   }
   state.step = Math.min(TOTAL_STEPS, state.step + 1);
@@ -625,16 +749,15 @@ async function submitAudit(){
     });
     const failedCount = uploadResults.filter(r=>!r.url).length;
     if (failedCount > 0){
-      toast(`${failedCount} of 4 photo(s) failed to upload to Drive — report will save with the links that succeeded`);
+      toast(`${failedCount} photo(s) failed to upload to Drive — report will save with the links that succeeded`);
     }
 
-    // Primary photo link (kept in the existing single "Photo Link" column)
-    // is the wide/complete view; the other 3 views go into new columns.
+    // Primary photo link (existing single "Photo Link" column) is the
+    // mandatory wide/complete view; the optional rack view goes into
+    // its own new "Photo Link - Product Rack" column.
     const payload = Object.assign({}, state, {
-      photoUrl: photoUrls.wide || photoUrls.entrance || "",
-      photoUrlEntrance: photoUrls.entrance || "",
-      photoUrlFrontRack: photoUrls.frontRack || "",
-      photoUrlRacking: photoUrls.racking || ""
+      photoUrl: photoUrls.wide || "",
+      photoUrlProductRack: photoUrls.productRack || ""
     });
     const res = await fetch(API_URL, {
       method: "POST",
@@ -840,10 +963,11 @@ function renderStatusStrip(){
   const strip = document.getElementById('statusStrip');
   if (!strip) return;
   if (state.step >= 5){ strip.innerHTML = ""; return; }
+  const coordsText = state.lat ? `${Number(state.lat).toFixed(5)}, ${Number(state.lng).toFixed(5)}` : "Locating…";
   strip.innerHTML = `
     <div class="status-chip">
       <span>📍</span>
-      <div><div class="big">${state.lat ? "Located" : "Locating…"}</div><small>${(state.address||"Fetching address…").slice(0,34)}</small></div>
+      <div><div class="big" style="font-size:12.5px;">${coordsText}</div><small>${(state.address||"Fetching address…").slice(0,30)}</small></div>
     </div>
     <div class="status-chip">
       <span>🌤️</span>
@@ -956,29 +1080,39 @@ function stepPhoto(){
   const idx = state.currentPhotoView;
   const view = PHOTO_VIEWS[idx];
   const photo = state.photos[view.key];
-  const doneCount = PHOTO_VIEWS.filter(v => state.photos[v.key]).length;
+  const lang = loadGuideLang();
+  const guide = (GUIDE_TEXT[lang] || GUIDE_TEXT.en)[view.key];
+  const tapText = (GUIDE_TEXT[lang] || GUIDE_TEXT.en).tap;
+  const skipText = (GUIDE_TEXT[lang] || GUIDE_TEXT.en).skip;
 
   return `
   <div class="card">
-    <h2>Godown Photos (${idx+1} of ${PHOTO_VIEWS.length})</h2>
-    <p class="sub">Live camera only — gallery upload is not allowed. Capture all 4 guided views below.</p>
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;">
+      <div>
+        <h2>Godown Photo${view.mandatory ? '' : ' (Optional)'} (${idx+1} of ${PHOTO_VIEWS.length})</h2>
+        <p class="sub" style="margin-bottom:8px;">Live camera only — gallery upload is not allowed.</p>
+      </div>
+      <select onchange="setGuideLang(this.value)" style="border-radius:10px;border:1.5px solid #e7e8f2;padding:6px 8px;font-size:12px;background:#fafaff;">
+        ${GUIDE_LANGUAGES.map(l=>`<option value="${l.code}" ${l.code===lang?'selected':''}>${l.name}</option>`).join('')}
+      </select>
+    </div>
 
     <div class="stepper" style="padding:0 0 14px;">
       ${PHOTO_VIEWS.map((v,i)=>`<div class="step-dot" style="background:${state.photos[v.key] ? 'var(--accent-2)' : (i===idx ? 'var(--accent)' : '#e7e8f2')};"></div>`).join('')}
     </div>
 
     <div style="background:#f5f4ff;border:1px solid #e4e1ff;border-radius:14px;padding:12px 14px;margin-bottom:14px;">
-      <b style="color:var(--accent);">📷 View ${idx+1}: ${view.label}</b>
-      <p style="margin:6px 0 0;font-size:12.5px;color:var(--text-mid);">${view.instruction}</p>
+      <b style="color:var(--accent);">📷 ${view.label}${view.mandatory ? '' : ' — Optional'}</b>
+      <p style="margin:6px 0 0;font-size:12.5px;color:var(--text-mid);">${guide}</p>
     </div>
 
-    ${photo ? '<span class="badge-ok">✓ Captured</span>' : '<span class="badge-req">Required</span>'}
+    ${photo ? '<span class="badge-ok">✓ Captured</span>' : (view.mandatory ? '<span class="badge-req">Required</span>' : '<span class="badge-warn">Optional</span>')}
 
     <label for="photoInput">
       <div class="photo-box ${photo ? 'has-photo':''}">
         ${photo
           ? `<img src="${photo.dataUrl}" />`
-          : `<div class="photo-icon">📷</div><div>Tap to open camera and capture "${view.label}"</div>`}
+          : `<div class="photo-icon">📷</div><div>${tapText}</div>`}
       </div>
     </label>
     <input id="photoInput" type="file" accept="image/*" capture="environment"
@@ -986,17 +1120,20 @@ function stepPhoto(){
 
     ${photo ? aiCardHtml(photo.aiAnalysis) : ''}
 
-    <div class="loc-status">
-      <span class="dot-pulse"></span>
-      ${state.lat ? `Location captured (${Number(state.lat).toFixed(4)}, ${Number(state.lng).toFixed(4)})` : 'Fetching location…'}
+    <div style="background:#101330;border-radius:14px;padding:12px 14px;margin-top:12px;color:#fff;">
+      <div style="display:flex;align-items:center;gap:6px;font-size:13px;">
+        <span class="dot-pulse"></span>
+        <b>${state.lat ? `Lat: ${Number(state.lat).toFixed(6)}  ·  Long: ${Number(state.lng).toFixed(6)}` : 'Fetching current location…'}</b>
+      </div>
+      <div style="font-size:11.5px;opacity:.75;margin-top:5px;">📍 ${state.address || "Fetching address…"}</div>
     </div>
-    <div class="loc-status">📍 ${state.address || "Fetching address…"}</div>
 
     <div class="btn-row" style="margin-top:18px;">
       <button class="btn btn-ghost" onclick="${idx===0 ? 'goBack()' : 'prevPhotoView()'}">Back</button>
+      ${!view.mandatory && !photo ? `<button class="btn btn-outline" onclick="skipCurrentPhotoView()">${skipText}</button>` : ''}
       ${idx < PHOTO_VIEWS.length - 1
-        ? `<button class="btn btn-primary" onclick="nextPhotoView()" ${photo?'':'disabled'}>Next View (${doneCount}/${PHOTO_VIEWS.length})</button>`
-        : `<button class="btn btn-primary" onclick="goNext()" ${allPhotosCaptured()?'':'disabled'}>Continue (${doneCount}/${PHOTO_VIEWS.length})</button>`}
+        ? `<button class="btn btn-primary" onclick="nextPhotoView()" ${photo?'':'disabled'}>Next</button>`
+        : `<button class="btn btn-primary" onclick="goNext()" ${allPhotosCaptured()?'':'disabled'}>Continue</button>`}
     </div>
   </div>`;
 }
