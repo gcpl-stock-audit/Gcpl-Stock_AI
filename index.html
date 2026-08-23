@@ -155,7 +155,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.1.0"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.2.0"; // keep in sync with Code.gs Script Property APP_VERSION
 
 const THEME_COLORS = [
   {a:"#6f5bff", b:"#00d4b8", name:"Violet"},
@@ -176,8 +176,8 @@ let state = {
   meatMasala:"", kashmiriMirch:"", kalajeera:"",
   lat:"", lng:"", address:"",
   weatherTemp:"", weatherDesc:"",
-  photoDataUrl:"",
-  aiAnalysis:null,
+  photos:{}, // keyed by PHOTO_VIEWS[i].key -> { dataUrl, aiAnalysis }
+  currentPhotoView: 0,
   submitting:false,
   lastAudit:null
 };
@@ -186,6 +186,17 @@ const QUANTITY_FIELDS = ["atta","maida","sooji","sattu","besan","dalia","others"
   "haldi","chili","dhania","jeeraPowder","jeeraWhole","panchForon","methi","ajwain","saunf",
   "sarson","shahiGaramMasala","chickenMasala","meatMasala","kashmiriMirch","kalajeera"];
 const REQUIRED_FIELDS = ["dateOfAudit","dbCode","dbName","soName"];
+
+// Guided multi-angle capture — fast, deterministic labels (no extra AI
+// round-trip needed to "name" the view) so capture stays quick, while
+// still auto-printing a clear view label on every photo as requested.
+const PHOTO_VIEWS = [
+  { key:"entrance", label:"Godown Entrance", instruction:"Stand at the entrance and capture the entry point of the godown." },
+  { key:"wide", label:"Complete Godown (Wide View)", instruction:"Step back, zoom out, and capture the entire godown in one frame." },
+  { key:"frontRack", label:"Front Rack View", instruction:"Face the front-most rack/stack and capture it clearly." },
+  { key:"racking", label:"Product Racking View", instruction:"Capture how products are stacked — focus on organization, labels and stacking." }
+];
+
 
 /* ======================= LOADING OVERLAY ======================= */
 function showLoading(messages){
@@ -393,71 +404,66 @@ function weatherCodeToText(code){
   return map[code] || "—";
 }
 
-/* ======================= FULL ADDRESS (FIXED) ======================= */
+/* ======================= FULL ADDRESS (SERVER-SIDE, ACCURATE) ======================= */
 async function fetchFullAddress(){
   state.address = "Fetching address...";
   renderIfPhotoStep();
   try{
-    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${state.lat}&lon=${state.lng}&zoom=18&addressdetails=1`);
+    const r = await fetch(`${API_URL}?action=address&lat=${state.lat}&lng=${state.lng}`);
     const d = await r.json();
-    if (d && d.address){
-      const a = d.address;
-      const parts = [
-        a.shop, a.amenity, a.building, a.house_number, a.road, a.neighbourhood,
-        a.suburb, a.village, a.town, a.city_district, a.city, a.county,
-        a.state, a.postcode, a.country
-      ].filter(Boolean);
-      const unique = parts.filter((p,i)=> p !== parts[i-1]);
-      state.address = unique.length ? unique.join(", ") : (d.display_name || "");
-    }
-    if (!state.address || state.address.length < 8){
-      await fetchAddressFallback();
-    }
-  }catch(e){
-    await fetchAddressFallback();
-  }
-  cacheLocation();
-  renderIfPhotoStep();
-}
-async function fetchAddressFallback(){
-  try{
-    const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${state.lat}&longitude=${state.lng}&localityLanguage=en`);
-    const d = await r.json();
-    const parts = [d.locality, d.city, d.principalSubdivision, d.postcode, d.countryName].filter(Boolean);
-    state.address = parts.length ? parts.join(", ") : "Address unavailable";
+    state.address = (d.ok && d.address && d.address.address) ? d.address.address : "Address unavailable";
   }catch(e){
     state.address = "Address unavailable";
   }
+  cacheLocation();
+  renderIfPhotoStep();
 }
 function renderIfPhotoStep(){
   if (state.step === 3 || state.step === 4) render();
   else renderStatusStrip();
 }
 
-/* ======================= PHOTO CAPTURE + STAMP ======================= */
+/* ======================= PHOTO CAPTURE + STAMP (MULTI-VIEW) ======================= */
 function onPhotoSelected(input){
   const file = input.files[0];
   if (!file) return;
-  showLoading(["Processing your photo…", "Stamping audit details…"]);
+  const view = PHOTO_VIEWS[state.currentPhotoView];
+  showLoading(["Processing photo…", "Compressing for a faster upload…", `Labeling as "${view.label}"…`]);
   const reader = new FileReader();
   reader.onload = (e)=>{
     const img = new Image();
     img.onload = ()=>{
+      // Downscale large camera photos (often 3000px+) to keep uploads fast.
+      const MAX_DIM = 1100;
+      let w = img.width, h = img.height;
+      if (Math.max(w,h) > MAX_DIM){
+        const scale = MAX_DIM / Math.max(w,h);
+        w = Math.round(w*scale); h = Math.round(h*scale);
+      }
       const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
+      canvas.width = w;
+      canvas.height = h;
       const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
+      ctx.drawImage(img, 0, 0, w, h);
 
-      const footerH = Math.max(96, Math.round(img.height * 0.13));
+      // Top banner: auto view label (fast, deterministic — printed immediately).
+      const bannerH = Math.max(34, Math.round(h * 0.075));
+      ctx.fillStyle = "rgba(111,91,255,0.88)";
+      ctx.fillRect(0, 0, w, bannerH);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = `bold ${Math.max(14, Math.round(w*0.032))}px sans-serif`;
+      ctx.textBaseline = "middle";
+      ctx.fillText(`VIEW: ${view.label.toUpperCase()}`, Math.round(w*0.03), bannerH/2);
+
+      // Bottom footer: audit identity + GPS.
+      const footerH = Math.max(70, Math.round(h * 0.13));
       ctx.fillStyle = "rgba(0,0,0,0.62)";
-      ctx.fillRect(0, img.height - footerH, img.width, footerH);
+      ctx.fillRect(0, h - footerH, w, footerH);
 
-      const fontSize = Math.max(15, Math.round(img.width * 0.024));
+      const fontSize = Math.max(13, Math.round(w * 0.024));
       ctx.fillStyle = "#ffffff";
       ctx.font = `bold ${fontSize}px sans-serif`;
-      ctx.textBaseline = "middle";
-      const padX = Math.round(img.width * 0.03);
+      const padX = Math.round(w * 0.03);
       const rowGap = footerH / 4;
 
       const line1 = `DB Code: ${state.dbCode || "N/A"}  |  DB Name: ${state.dbName || "N/A"}`;
@@ -467,43 +473,64 @@ function onPhotoSelected(input){
       const line3 = `Lat: ${latStr}   Long: ${lngStr}`;
       const line4 = (state.address || "").slice(0, 75);
 
-      ctx.fillText(line1, padX, img.height - footerH + rowGap*0.7);
+      ctx.fillText(line1, padX, h - footerH + rowGap*0.7);
       ctx.font = `${Math.round(fontSize*0.85)}px sans-serif`;
-      ctx.fillText(line2, padX, img.height - footerH + rowGap*1.7);
-      ctx.fillText(line3, padX, img.height - footerH + rowGap*2.7);
+      ctx.fillText(line2, padX, h - footerH + rowGap*1.7);
+      ctx.fillText(line3, padX, h - footerH + rowGap*2.7);
       ctx.font = `${Math.round(fontSize*0.7)}px sans-serif`;
-      ctx.fillText(line4, padX, img.height - footerH + rowGap*3.7);
+      ctx.fillText(line4, padX, h - footerH + rowGap*3.7);
 
-      state.photoDataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+      state.photos[view.key] = { dataUrl, aiAnalysis: null };
       hideLoading();
       render();
-      runAiAnalysis();
+      runAiAnalysis(view.key);
     };
     img.src = e.target.result;
   };
   reader.readAsDataURL(file);
 }
 
-async function runAiAnalysis(){
-  state.aiAnalysis = { loading: true };
+function nextPhotoView(){
+  if (state.currentPhotoView < PHOTO_VIEWS.length - 1){
+    state.currentPhotoView++;
+    render();
+  }
+}
+function prevPhotoView(){
+  if (state.currentPhotoView > 0){
+    state.currentPhotoView--;
+    render();
+  }
+}
+function allPhotosCaptured(){
+  return PHOTO_VIEWS.every(v => state.photos[v.key] && state.photos[v.key].dataUrl);
+}
+
+async function runAiAnalysis(viewKey){
+  const photo = state.photos[viewKey];
+  if (!photo) return;
+  photo.aiAnalysis = { loading: true };
   render();
   try{
+    const view = PHOTO_VIEWS.find(v=>v.key===viewKey);
     const res = await fetch(API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify({
         action: "analyzePhoto",
         payload: {
-          imageBase64: state.photoDataUrl,
+          imageBase64: photo.dataUrl,
           dbCode: state.dbCode, dbName: state.dbName,
-          soName: state.soName, dateOfAudit: state.dateOfAudit
+          soName: state.soName, dateOfAudit: state.dateOfAudit,
+          viewLabel: view ? view.label : ""
         }
       })
     });
     const data = await res.json();
-    state.aiAnalysis = data.ok ? data.analysis : { skipped: true };
+    photo.aiAnalysis = data.ok ? data.analysis : { skipped: true };
   }catch(e){
-    state.aiAnalysis = { skipped: true };
+    photo.aiAnalysis = { skipped: true };
   }
   render();
 }
@@ -523,8 +550,9 @@ async function fetchLastAudit(){
 function computeCompletion(){
   const allFields = REQUIRED_FIELDS.concat(["dbCity","asmName"]).concat(QUANTITY_FIELDS);
   const filled = allFields.filter(f => String(state[f]||"").trim() !== "").length;
-  let total = allFields.length + 1;
-  let done = filled + (state.photoDataUrl ? 1 : 0);
+  const photosDone = PHOTO_VIEWS.filter(v => state.photos[v.key] && state.photos[v.key].dataUrl).length;
+  const total = allFields.length + PHOTO_VIEWS.length;
+  const done = filled + photosDone;
   return Math.round((done/total)*100);
 }
 
@@ -536,8 +564,8 @@ function goNext(){
     }
   }
   if (state.step === 3){
-    if (!state.photoDataUrl){
-      toast("A live photo is mandatory before you continue"); return;
+    if (!allPhotosCaptured()){
+      toast("All 4 godown views are mandatory before you continue"); return;
     }
   }
   state.step = Math.min(TOTAL_STEPS, state.step + 1);
@@ -568,29 +596,46 @@ function onQtyInput(key, el){
 async function submitAudit(){
   if (state.submitting) return;
   state.submitting = true; render();
-  showLoading(["Uploading your photo…", "Saving audit to the sheet…", "Almost done…"]);
+  showLoading(["Uploading your 4 photos…", "Saving audit to the sheet…", "Almost done…"]);
 
   try{
-    const photoRes = await fetch(API_URL, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        action: "uploadPhoto",
-        payload: {
-          imageBase64: state.photoDataUrl,
-          dbCode: state.dbCode, dbName: state.dbName,
-          soName: state.soName, dateOfAudit: state.dateOfAudit
-        }
-      })
+    // Upload all 4 views in parallel — much faster than one-by-one.
+    const uploadPromises = PHOTO_VIEWS.map(v => {
+      const photo = state.photos[v.key];
+      if (!photo) return Promise.resolve({ key: v.key, url: "" });
+      return fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "uploadPhoto",
+          payload: {
+            imageBase64: photo.dataUrl,
+            dbCode: state.dbCode, dbName: state.dbName,
+            soName: state.soName, dateOfAudit: state.dateOfAudit,
+            viewLabel: v.label
+          }
+        })
+      }).then(r=>r.json()).then(d => ({ key: v.key, url: d.ok ? d.photoUrl : "", error: d.ok ? null : d.error }));
     });
-    const photoData = await photoRes.json();
-    const photoUrl = photoData.ok ? photoData.photoUrl : "";
-    if (!photoData.ok){
-      console.error("Photo upload failed:", photoData.error);
-      toast("Photo upload to Drive failed (" + (photoData.error || "unknown error") + ") — report will be saved without a photo link");
+    const uploadResults = await Promise.all(uploadPromises);
+    const photoUrls = {};
+    uploadResults.forEach(r => {
+      photoUrls[r.key] = r.url;
+      if (r.error) console.error(`Photo upload failed (${r.key}):`, r.error);
+    });
+    const failedCount = uploadResults.filter(r=>!r.url).length;
+    if (failedCount > 0){
+      toast(`${failedCount} of 4 photo(s) failed to upload to Drive — report will save with the links that succeeded`);
     }
 
-    const payload = Object.assign({}, state, { photoUrl });
+    // Primary photo link (kept in the existing single "Photo Link" column)
+    // is the wide/complete view; the other 3 views go into new columns.
+    const payload = Object.assign({}, state, {
+      photoUrl: photoUrls.wide || photoUrls.entrance || "",
+      photoUrlEntrance: photoUrls.entrance || "",
+      photoUrlFrontRack: photoUrls.frontRack || "",
+      photoUrlRacking: photoUrls.racking || ""
+    });
     const res = await fetch(API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
@@ -598,8 +643,14 @@ async function submitAudit(){
     });
     const data = await res.json();
     if (data.ok){
-      generateAndStorePdf(photoUrl);
       state.step = 5;
+      hideLoading();
+      state.submitting = false;
+      render();
+      // Generate the PDF in the background so the success screen shows
+      // immediately — the heavy PDF/image work no longer blocks submit.
+      setTimeout(()=>{ generateAndStorePdf(); render(); }, 30);
+      return;
     } else {
       toast("Error: " + (data.error || "Submit failed"));
     }
@@ -612,7 +663,7 @@ async function submitAudit(){
 }
 
 /* ======================= PDF REPORT ======================= */
-function generateAndStorePdf(photoUrl){
+function generateAndStorePdf(){
   try{
     const { jsPDF } = window.jspdf;
     const doc = new jsPDF({ unit: "pt", format: "a4" });
@@ -642,6 +693,14 @@ function generateAndStorePdf(photoUrl){
       doc.text(lines, 180, y);
       y += 16 * lines.length;
     });
+
+    if (state.lat && state.lng){
+      doc.setFont(undefined,'bold'); doc.text("Map Link:", 30, y);
+      doc.setTextColor(70,60,220);
+      doc.textWithLink("Open in Google Maps", 180, y, { url: `https://www.google.com/maps/search/?api=1&query=${state.lat},${state.lng}` });
+      doc.setTextColor(20,20,40);
+      y += 20;
+    }
 
     y += 10;
     doc.setFillColor(0,212,184);
@@ -673,12 +732,21 @@ function generateAndStorePdf(photoUrl){
     if (col%2===1) y += 15;
 
     y += 20;
-    if (state.photoDataUrl){
-      if (y > 620){ doc.addPage(); y = 40; }
-      doc.setFont(undefined,'bold'); doc.setFontSize(12);
-      doc.text("Godown Photo:", 30, y); y += 10;
-      try{ doc.addImage(state.photoDataUrl, 'JPEG', 30, y, 220, 165); }catch(e){}
-      y += 180;
+    const capturedPhotos = PHOTO_VIEWS.filter(v => state.photos[v.key]);
+    if (capturedPhotos.length){
+      if (y > 560){ doc.addPage(); y = 40; }
+      doc.setFont(undefined,'bold'); doc.setFontSize(12); doc.setTextColor(20,20,40);
+      doc.text("Godown Photos (4 Views):", 30, y); y += 12;
+      const imgW = (pageW-60-20)/2, imgH = imgW*0.72;
+      capturedPhotos.forEach((v, i)=>{
+        if (i>0 && i%2===0){ y += imgH + 20; }
+        if (y + imgH > 780){ doc.addPage(); y = 40; }
+        const x = 30 + (i%2)*(imgW+20);
+        try{ doc.addImage(state.photos[v.key].dataUrl, 'JPEG', x, y, imgW, imgH); }catch(e){}
+        doc.setFontSize(9); doc.setFont(undefined,'normal');
+        doc.text(v.label, x, y+imgH+12);
+      });
+      y += imgH + 26;
     }
 
     doc.setFontSize(9); doc.setTextColor(120,120,140);
@@ -862,33 +930,61 @@ function stepQuantities(){
   </div>`;
 }
 
-function aiCardHtml(){
-  if (!state.aiAnalysis) return '';
-  if (state.aiAnalysis.loading) return `<div class="ai-card severity-low"><span>🤖</span><span><span class="spinner" style="border-top-color:#0a6b56;border-color:rgba(10,107,86,.3);"></span>Analyzing godown photo…</span></div>`;
-  if (state.aiAnalysis.skipped) return '';
-  const sev = (state.aiAnalysis.severity || "None").toLowerCase();
-  return `<div class="ai-card severity-${sev}"><span>🤖</span><span><b>AI Check (${state.aiAnalysis.severity || 'None'}):</b> ${state.aiAnalysis.summary || 'No issues detected'}</span></div>`;
+function aiCardHtml(analysis){
+  if (!analysis) return '';
+  if (analysis.loading) return `<div class="ai-card severity-low"><span>🤖</span><span><span class="spinner" style="border-top-color:#0a6b56;border-color:rgba(10,107,86,.3);"></span>Analyzing this view (hygiene, space, product placement)…</span></div>`;
+  if (analysis.skipped) return '';
+  const a = analysis;
+  const sev = (a.severity || "None").toLowerCase();
+  return `<div class="ai-card severity-${sev}">
+    <span>🤖</span>
+    <span>
+      <b>AI Check (${a.severity || 'None'}):</b> ${a.summary || 'No issues detected'}<br/>
+      <span style="opacity:.85;">
+        Hygiene: <b>${a.hygieneScore != null ? a.hygieneScore+'/10' : '—'}</b> ·
+        ${a.cleanliness || '—'} ·
+        ${a.congested ? 'Congested' : 'Not congested'} ·
+        ${a.spacious ? 'Spacious' : 'Tight space'}
+        ${a.approxAreaSqft ? ' · ~' + a.approxAreaSqft + ' sqft' : ''}
+      </span><br/>
+      ${a.recommendedAction ? `<span style="opacity:.85;">Action: ${a.recommendedAction}</span>` : ''}
+    </span>
+  </div>`;
 }
 
 function stepPhoto(){
+  const idx = state.currentPhotoView;
+  const view = PHOTO_VIEWS[idx];
+  const photo = state.photos[view.key];
+  const doneCount = PHOTO_VIEWS.filter(v => state.photos[v.key]).length;
+
   return `
   <div class="card">
-    <h2>Live Photo</h2>
-    <p class="sub">A live camera photo is mandatory — gallery upload is not allowed</p>
+    <h2>Godown Photos (${idx+1} of ${PHOTO_VIEWS.length})</h2>
+    <p class="sub">Live camera only — gallery upload is not allowed. Capture all 4 guided views below.</p>
 
-    ${state.photoDataUrl ? '<span class="badge-ok">✓ Photo captured</span>' : '<span class="badge-req">Required</span>'}
+    <div class="stepper" style="padding:0 0 14px;">
+      ${PHOTO_VIEWS.map((v,i)=>`<div class="step-dot" style="background:${state.photos[v.key] ? 'var(--accent-2)' : (i===idx ? 'var(--accent)' : '#e7e8f2')};"></div>`).join('')}
+    </div>
+
+    <div style="background:#f5f4ff;border:1px solid #e4e1ff;border-radius:14px;padding:12px 14px;margin-bottom:14px;">
+      <b style="color:var(--accent);">📷 View ${idx+1}: ${view.label}</b>
+      <p style="margin:6px 0 0;font-size:12.5px;color:var(--text-mid);">${view.instruction}</p>
+    </div>
+
+    ${photo ? '<span class="badge-ok">✓ Captured</span>' : '<span class="badge-req">Required</span>'}
 
     <label for="photoInput">
-      <div class="photo-box ${state.photoDataUrl ? 'has-photo':''}">
-        ${state.photoDataUrl
-          ? `<img src="${state.photoDataUrl}" />`
-          : `<div class="photo-icon">📷</div><div>Tap to open camera</div>`}
+      <div class="photo-box ${photo ? 'has-photo':''}">
+        ${photo
+          ? `<img src="${photo.dataUrl}" />`
+          : `<div class="photo-icon">📷</div><div>Tap to open camera and capture "${view.label}"</div>`}
       </div>
     </label>
     <input id="photoInput" type="file" accept="image/*" capture="environment"
       onchange="onPhotoSelected(this)" />
 
-    ${aiCardHtml()}
+    ${photo ? aiCardHtml(photo.aiAnalysis) : ''}
 
     <div class="loc-status">
       <span class="dot-pulse"></span>
@@ -897,8 +993,10 @@ function stepPhoto(){
     <div class="loc-status">📍 ${state.address || "Fetching address…"}</div>
 
     <div class="btn-row" style="margin-top:18px;">
-      <button class="btn btn-ghost" onclick="goBack()">Back</button>
-      <button class="btn btn-primary" onclick="goNext()">Continue</button>
+      <button class="btn btn-ghost" onclick="${idx===0 ? 'goBack()' : 'prevPhotoView()'}">Back</button>
+      ${idx < PHOTO_VIEWS.length - 1
+        ? `<button class="btn btn-primary" onclick="nextPhotoView()" ${photo?'':'disabled'}>Next View (${doneCount}/${PHOTO_VIEWS.length})</button>`
+        : `<button class="btn btn-primary" onclick="goNext()" ${allPhotosCaptured()?'':'disabled'}>Continue (${doneCount}/${PHOTO_VIEWS.length})</button>`}
     </div>
   </div>`;
 }
@@ -914,8 +1012,14 @@ function stepReview(){
     <h2>Review & Submit</h2>
     <p class="sub">Please confirm everything is correct</p>
     ${rows.map(([k,v])=>`<div class="review-row"><span>${k}</span><span>${v||'—'}</span></div>`).join('')}
-    ${aiCardHtml()}
-    ${state.photoDataUrl ? `<img src="${state.photoDataUrl}" style="width:100%;border-radius:12px;margin-top:14px;" />` : ''}
+    <div class="section-label">Godown Photos</div>
+    <div class="grid2">
+      ${PHOTO_VIEWS.map(v => state.photos[v.key] ? `
+        <div>
+          <img src="${state.photos[v.key].dataUrl}" style="width:100%;border-radius:10px;" />
+          <div style="font-size:11px;color:var(--text-mid);margin-top:4px;text-align:center;">${v.label}</div>
+        </div>` : '').join('')}
+    </div>
     <div class="btn-row" style="margin-top:18px;">
       <button class="btn btn-ghost" onclick="goBack()" ${state.submitting?'disabled':''}>Back</button>
       <button class="btn btn-primary" onclick="submitAudit()" ${state.submitting?'disabled':''}>
@@ -951,7 +1055,7 @@ function resetForm(){
     haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
     methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
     meatMasala:"", kashmiriMirch:"", kalajeera:"",
-    photoDataUrl:"", aiAnalysis:null, dateOfAudit: keepDate,
+    photos:{}, currentPhotoView:0, dateOfAudit: keepDate,
     lat, lng, address, weatherTemp:wt, weatherDesc:wd, lastAudit:null
   });
   render();
