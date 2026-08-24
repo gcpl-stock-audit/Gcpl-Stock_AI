@@ -163,7 +163,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.4.0"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.4.1"; // keep in sync with Code.gs Script Property APP_VERSION
 
 const THEME_COLORS = [
   {a:"#6f5bff", b:"#00d4b8", name:"Violet"},
@@ -660,6 +660,9 @@ function goNext(){
     if (!state.dbCode || !state.dbName || !state.soName){
       toast("DB Code, DB Name and SO Name are required"); return;
     }
+    if (!isValidDbCode(state.dbCode)){
+      toast(dbCodeErrorMessage(state.dbCode)); return;
+    }
   }
   if (state.step === 3){
     if (!allPhotosCaptured()){
@@ -920,6 +923,50 @@ function showReports(){
 /* ======================= FIELD BINDING ======================= */
 function bind(key){ return `oninput="state.${key}=this.value;renderProgress();"`; }
 
+/* ======================= DB CODE VALIDATION ======================= */
+// DB Code must always be a plain numeric value — never text — and
+// exactly 7 digits, no more, no less.
+function onDbCodeInput(el){
+  // Strip anything that isn't a digit as the user types (blocks text
+  // entirely, not just at submit time).
+  const digitsOnly = el.value.replace(/[^0-9]/g, "").slice(0, 7);
+  el.value = digitsOnly;
+  state.dbCode = digitsOnly;
+  renderStep1Validation();
+  renderProgress();
+}
+function isValidDbCode(code){
+  return /^[0-9]{7}$/.test(String(code||"").trim());
+}
+function dbCodeErrorMessage(code){
+  const len = String(code||"").trim().length;
+  if (len < 7) return `DB Code must be exactly 7 digits (currently ${len}).`;
+  if (len > 7) return `DB Code must be exactly 7 digits (currently ${len}) — too long.`;
+  return "DB Code must contain only numbers.";
+}
+// Re-render just the DB Code field's error state without losing focus
+// on other fields (avoids re-rendering the whole step on every keystroke).
+function renderStep1Validation(){
+  if (state.step !== 1) return;
+  const input = document.querySelector('input[oninput^="onDbCodeInput"]');
+  if (!input) return;
+  const valid = !state.dbCode || isValidDbCode(state.dbCode);
+  input.style.borderColor = valid ? '' : 'var(--danger)';
+  input.style.background = valid ? '' : '#fff5f6';
+  let errEl = input.parentElement.querySelector('.dbcode-error');
+  if (!valid){
+    if (!errEl){
+      errEl = document.createElement('div');
+      errEl.className = 'dbcode-error';
+      errEl.style.cssText = 'color:var(--danger);font-size:12px;margin-top:5px;';
+      input.insertAdjacentElement('afterend', errEl);
+    }
+    errEl.textContent = dbCodeErrorMessage(state.dbCode);
+  } else if (errEl){
+    errEl.remove();
+  }
+}
+
 /* ======================= RENDER ======================= */
 function render(){
   renderStepper();
@@ -982,8 +1029,13 @@ function stepDetails(){
       </div>` : ''}
     <div class="field"><label>Date of Audit</label>
       <input type="date" value="${state.dateOfAudit}" ${bind('dateOfAudit')} /></div>
-    <div class="field"><label>DB Code *</label>
-      <input type="text" value="${state.dbCode}" ${bind('dbCode')} onblur="fetchLastAudit()" placeholder="e.g. 1002035" /></div>
+    <div class="field"><label>DB Code * <span style="font-weight:400;color:var(--text-mid);">(numeric, exactly 7 digits)</span></label>
+      <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="7"
+        value="${state.dbCode}" oninput="onDbCodeInput(this)" onblur="fetchLastAudit()"
+        placeholder="e.g. 1002035"
+        style="${state.dbCode && !isValidDbCode(state.dbCode) ? 'border-color:var(--danger);background:#fff5f6;' : ''}" />
+      ${state.dbCode && !isValidDbCode(state.dbCode) ? `<div style="color:var(--danger);font-size:12px;margin-top:5px;">${dbCodeErrorMessage(state.dbCode)}</div>` : ''}
+    </div>
     <div class="field"><label>DB Name *</label>
       <input type="text" value="${state.dbName}" ${bind('dbName')} placeholder="Distributor name" /></div>
     <div class="field"><label>DB City/Town</label>
