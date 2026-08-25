@@ -73,7 +73,7 @@
   .btn-row{display:flex;gap:10px;}
   .btn-row .btn{flex:1;}
 
-  .photo-box{border:2px dashed #d8d9ee;border-radius:16px;padding:24px 14px;text-align:center;color:var(--text-mid);position:relative;overflow:hidden;}
+  .photo-box{border:2px dashed #d8d9ee;border-radius:16px;padding:24px 14px;text-align:center;color:var(--text-mid);position:relative;overflow:hidden;cursor:pointer;}
   .photo-box.has-photo{border-style:solid;border-color:var(--accent-2);padding:0;}
   .photo-box img{width:100%;display:block;border-radius:14px;}
   .photo-icon{font-size:34px;margin-bottom:8px;}
@@ -100,6 +100,13 @@
   .overlay-card .icon{font-size:40px;margin-bottom:10px;}
   .overlay-card h3{margin:0 0 8px;}
   .overlay-card p{color:var(--text-mid);font-size:13.5px;margin:0 0 20px;}
+
+  .camera-modal{position:fixed;inset:0;background:#000;z-index:1000;display:none;flex-direction:column;}
+  .camera-modal video{flex:1;width:100%;height:100%;object-fit:cover;background:#000;}
+  .camera-controls{position:absolute;bottom:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:22px 30px calc(22px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.65));}
+  .cam-shutter{width:66px;height:66px;border-radius:50%;background:#fff;border:4px solid rgba(255,255,255,.4);cursor:pointer;padding:0;}
+  .cam-cancel{width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.3);color:#fff;font-size:18px;cursor:pointer;line-height:1;}
+  .cam-spacer{width:44px;}
 
   .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#1a1f4d;color:#fff;padding:12px 20px;border-radius:30px;font-size:13.5px;box-shadow:0 10px 30px rgba(0,0,0,.3);z-index:1000;opacity:0;transition:.3s;pointer-events:none;max-width:88%;text-align:center;}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(-6px);}
@@ -165,6 +172,59 @@
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
 const APP_VERSION = "1.5.0"; // keep in sync with Code.gs Script Property APP_VERSION
 
+// Some phones/browsers throw the moment localStorage is touched at all —
+// strict-privacy browsers, certain MDM-locked/work-profile devices,
+// private/incognito tabs on some Android builds, storage quota already
+// full, etc. Without this wrapper a single unlucky device would crash
+// straight through render() (e.g. loadGuideLang() runs on every photo
+// step render) and the SO would just see a dead screen with zero clue
+// why — exactly the kind of one-user-only bug that's hard to diagnose
+// from a screenshot. Every localStorage touch in this file goes through
+// here so a device that can't use it just quietly gets the default
+// (no theme, no cache, no persistence) instead of breaking the audit.
+const safeStorage = {
+  get(key){ try{ return localStorage.getItem(key); }catch(e){ return null; } },
+  set(key, val){ try{ localStorage.setItem(key, val); return true; }catch(e){ return false; } },
+  remove(key){ try{ localStorage.removeItem(key); }catch(e){} }
+};
+
+/* ======================= CLIENT ERROR REPORTING ======================= */
+// Catches any JS error / unhandled promise rejection that would
+// otherwise just leave a device silently stuck, and best-effort logs it
+// to the backend's "Client Errors" sheet (device-specific info + which
+// step the SO was on) — so a user-specific bug can actually be diagnosed
+// from the sheet instead of relying on someone forwarding a screenshot.
+// This never throws itself and never blocks the UI.
+function reportClientError(message, stack, source){
+  try{
+    fetch(API_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({
+        action: "logError",
+        payload: {
+          message: String(message || "").slice(0, 500),
+          stack: String(stack || "").slice(0, 1500),
+          source: source || "",
+          step: (typeof state !== "undefined" && state) ? state.step : "",
+          dbCode: (typeof state !== "undefined" && state) ? state.dbCode : "",
+          soName: (typeof state !== "undefined" && state) ? state.soName : "",
+          appVersion: APP_VERSION,
+          userAgent: navigator.userAgent || "",
+          screen: (screen && screen.width && screen.height) ? `${screen.width}x${screen.height}` : ""
+        }
+      })
+    }).catch(()=>{});
+  }catch(e){ /* never let error reporting itself cause an error */ }
+}
+window.addEventListener('error', function(e){
+  reportClientError(e.message, e.error && e.error.stack, 'window.onerror');
+});
+window.addEventListener('unhandledrejection', function(e){
+  const reason = e.reason;
+  reportClientError(reason && reason.message ? reason.message : String(reason), reason && reason.stack, 'unhandledrejection');
+});
+
 const THEME_COLORS = [
   {a:"#6f5bff", b:"#00d4b8", name:"Violet"},
   {a:"#0ea5e9", b:"#22d3ee", name:"Sky"},
@@ -182,7 +242,7 @@ let state = {
   haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
   methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
   meatMasala:"", kashmiriMirch:"", kalajeera:"",
-  lat:"", lng:"",
+  lat:"", lng:"", address:"",
   weatherTemp:"", weatherDesc:"",
   photos:{}, // keyed by PHOTO_VIEWS[i].key -> { dataUrl, aiAnalysis }
   currentPhotoView: 0,
@@ -276,10 +336,10 @@ const GUIDE_TEXT = {
   }
 };
 function loadGuideLang(){
-  return localStorage.getItem('gcpl_guide_lang') || 'en';
+  return safeStorage.get('gcpl_guide_lang') || 'en';
 }
 function setGuideLang(code){
-  localStorage.setItem('gcpl_guide_lang', code);
+  safeStorage.set('gcpl_guide_lang', code);
   render();
 }
 
@@ -348,11 +408,11 @@ function toast(msg){
 function applyTheme(a,b){
   document.documentElement.style.setProperty('--accent', a);
   document.documentElement.style.setProperty('--accent-2', b);
-  localStorage.setItem('gcpl_theme', JSON.stringify({a,b}));
+  safeStorage.set('gcpl_theme', JSON.stringify({a,b}));
   render();
 }
 function loadTheme(){
-  const saved = localStorage.getItem('gcpl_theme');
+  const saved = safeStorage.get('gcpl_theme');
   if (saved){
     try{ const t = JSON.parse(saved); applyTheme(t.a, t.b); }catch(e){}
   }
@@ -360,8 +420,9 @@ function loadTheme(){
 function toggleThemePanel(){
   const layer = document.getElementById('themeLayer');
   if (layer.innerHTML){ layer.innerHTML = ""; return; }
-  const saved = localStorage.getItem('gcpl_theme');
-  const activeA = saved ? JSON.parse(saved).a : THEME_COLORS[0].a;
+  const saved = safeStorage.get('gcpl_theme');
+  let activeA = THEME_COLORS[0].a;
+  if (saved){ try{ activeA = JSON.parse(saved).a || activeA; }catch(e){} }
   layer.innerHTML = `
     <div class="theme-panel">
       <h4>Choose accent color</h4>
@@ -407,7 +468,7 @@ function requestLocationForce(){
   }
 
   // Reuse a recent location for this browser session instead of asking again.
-  const cached = sessionStorage.getItem('gcpl_location');
+  const cached = safeStorage.get('gcpl_location');
   if (cached){
     try{
       const c = JSON.parse(cached);
@@ -415,26 +476,45 @@ function requestLocationForce(){
         state.lat = c.lat; state.lng = c.lng;
         state.weatherTemp = c.weatherTemp || "";
         state.weatherDesc = c.weatherDesc || "";
+        state.address = c.address || "";
         onLocationReady();
         if (state.weatherTemp === "") fetchWeather();
+        if (state.address === "") fetchAddress();
         return;
       }
     }catch(e){ /* ignore bad cache */ }
   }
 
-  const getPosition = () => {
-    showLocationOverlay();
+  const onFix = (pos)=>{
+    removeLocationOverlay();
+    state.lat = pos.coords.latitude;
+    state.lng = pos.coords.longitude;
+    fetchWeather();
+    fetchAddress();
+    cacheLocation();
+    onLocationReady();
+  };
+
+  // Two-tier fetch. Attempt 1 asks for a GPS-accurate fix; attempt 2
+  // (automatic, no user action) falls back to a faster network/WiFi-based
+  // fix. Godowns/warehouses often have weak GPS signal indoors, and some
+  // Chrome-on-Android builds time out waiting for a high-accuracy GPS fix
+  // in that situation — which is why users were stuck on an endless
+  // "Retry" loop in Chrome while the phone's default browser (which
+  // falls back to network location on its own) worked fine. This mirrors
+  // that fallback instead of leaving it to a manual retry.
+  const getPosition = (showOverlayFirst) => {
+    if (showOverlayFirst) showLocationOverlay();
     navigator.geolocation.getCurrentPosition(
-      (pos)=>{
-        removeLocationOverlay();
-        state.lat = pos.coords.latitude;
-        state.lng = pos.coords.longitude;
-        fetchWeather();
-        cacheLocation();
-        onLocationReady();
+      onFix,
+      ()=>{
+        navigator.geolocation.getCurrentPosition(
+          onFix,
+          (err)=>{ showLocationOverlay(true, err); },
+          { enableHighAccuracy:false, timeout:12000, maximumAge:60000 }
+        );
       },
-      ()=>{ showLocationOverlay(true); },
-      { enableHighAccuracy:true, timeout:15000 }
+      { enableHighAccuracy:true, timeout:8000 }
     );
   };
 
@@ -443,32 +523,22 @@ function requestLocationForce(){
   if (navigator.permissions && navigator.permissions.query){
     navigator.permissions.query({ name: 'geolocation' }).then((status)=>{
       if (status.state === 'granted'){
-        navigator.geolocation.getCurrentPosition(
-          (pos)=>{
-            state.lat = pos.coords.latitude;
-            state.lng = pos.coords.longitude;
-            fetchWeather();
-            cacheLocation();
-            onLocationReady();
-          },
-          ()=> getPosition(),
-          { enableHighAccuracy:true, timeout:15000 }
-        );
+        getPosition(false);
       } else {
-        getPosition();
+        getPosition(true);
       }
-    }).catch(getPosition);
+    }).catch(()=>getPosition(true));
   } else {
-    getPosition();
+    getPosition(true);
   }
 }
 function cacheLocation(){
-  sessionStorage.setItem('gcpl_location', JSON.stringify({
-    lat: state.lat, lng: state.lng,
+  safeStorage.set('gcpl_location', JSON.stringify({
+    lat: state.lat, lng: state.lng, address: state.address,
     weatherTemp: state.weatherTemp, weatherDesc: state.weatherDesc, ts: Date.now()
   }));
 }
-function showLocationOverlay(denied){
+function showLocationOverlay(denied, err){
   let div = document.getElementById('locOverlay');
   if (!div){
     div = document.createElement('div');
@@ -476,18 +546,149 @@ function showLocationOverlay(denied){
     div.className = 'overlay';
     document.body.appendChild(div);
   }
+  // PERMISSION_DENIED (code 1) means the site itself is blocked — the fix
+  // is in the browser's site settings. Any other failure (timeout /
+  // position unavailable, codes 2-3) almost always means the phone's
+  // Location/GPS toggle itself is off, or the signal is too weak — the
+  // browser-level "Allow" the user already gave doesn't fix that, so the
+  // generic "please allow location" message left users stuck retrying
+  // forever without knowing what to actually change.
+  let msg = "Location is required before you can start an audit. Please allow location access, then tap Retry.";
+  if (denied && err){
+    msg = (err.code === 1)
+      ? "Location access is blocked for this site. Tap the icon next to the web address, allow Location for this site, then tap Retry."
+      : "Couldn't get a location fix. Please make sure Location/GPS is turned ON in your phone's Settings (not just allowed for this site), then tap Retry.";
+  }
   div.innerHTML = `
     <div class="overlay-card">
       <div class="icon">📍</div>
       <h3>${denied ? "Location Permission Needed" : "Enabling Location..."}</h3>
-      <p>${denied
-        ? "Location is required before you can start an audit. Please allow location access, then tap Retry."
-        : "Please allow location access when your browser asks — this is required to start the audit."}</p>
+      <p>${denied ? msg : "Please allow location access when your browser asks — this is required to start the audit."}</p>
       ${denied ? `<button class="btn btn-primary" onclick="requestLocationForce()">Retry</button>` : `<div class="loading-ring" style="margin:0 auto;"></div>`}
     </div>`;
 }
 function removeLocationOverlay(){
   const el = document.getElementById('locOverlay');
+  if (el) el.remove();
+}
+
+/* ======================= CAMERA PERMISSION HELP ======================= */
+// The web Permissions API can only see the SITE-level camera permission
+// Chrome has granted for this page — it CANNOT see whether Android's OS
+// has granted Chrome-the-app camera permission at all (phone Settings >
+// Apps > Chrome > Permissions > Camera). That OS-level block is the more
+// common real-world reason a subset of Chrome users can't open the
+// camera while everyone else is fine, and it's invisible to JS — the tap
+// on the photo box just silently does nothing. So: proactively warn when
+// the site-level block IS detectable, and always offer a manual help
+// link (below the photo box) that covers both cases, since the OS-level
+// one can only be fixed by the user in their phone's own settings.
+function checkCameraPermission(){
+  if (!(navigator.permissions && navigator.permissions.query)) return;
+  navigator.permissions.query({ name: 'camera' }).then((status)=>{
+    if (status.state === 'denied') showCameraHelp();
+  }).catch(()=>{ /* not supported on this browser — ignore, help link still covers it */ });
+}
+
+// Fires the moment the photo box is tapped. Explicitly asks for camera
+// access via getUserMedia and captures the photo directly inside the
+// page (live <video> + canvas), instead of handing off to the phone's
+// native camera app via <input capture>. This fixes three field
+// problems at once: (1) Chrome's real "Allow camera" prompt appears
+// right on tap instead of the <input capture> attribute silently doing
+// nothing when permission was never granted; (2) the page never loses
+// foreground during capture, so Chrome's background-tab discarding
+// (which was resetting some users back to the DB Code screen) can't
+// happen mid-photo; (3) it guarantees "live camera only" — there's no
+// native file-picker sheet that could let someone pick a gallery photo.
+// Falls back to the old native-camera-via-file-input flow only on
+// browsers with no getUserMedia support at all.
+let cameraStream = null;
+let cameraBusy = false;
+
+async function handlePhotoTap(){
+  if (cameraBusy) return;
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)){
+    document.getElementById('photoInput').click(); // old browser fallback
+    return;
+  }
+  cameraBusy = true;
+  try{
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false
+    });
+    openCameraModal();
+  }catch(err){
+    showCameraHelp();
+  }
+  cameraBusy = false;
+}
+
+function openCameraModal(){
+  let modal = document.getElementById('cameraModal');
+  if (!modal){
+    modal = document.createElement('div');
+    modal.id = 'cameraModal';
+    modal.className = 'camera-modal';
+    document.body.appendChild(modal);
+  }
+  modal.innerHTML = `
+    <video id="cameraVideo" autoplay playsinline muted></video>
+    <canvas id="cameraCanvas" style="display:none;"></canvas>
+    <div class="camera-controls">
+      <button class="cam-cancel" onclick="closeCameraModal()">✕</button>
+      <button class="cam-shutter" onclick="captureFrame()" aria-label="Capture photo"></button>
+      <div class="cam-spacer"></div>
+    </div>`;
+  modal.style.display = 'flex';
+  const video = document.getElementById('cameraVideo');
+  video.srcObject = cameraStream;
+  video.play().catch(()=>{ /* autoplay attr covers it on most browsers */ });
+}
+
+function captureFrame(){
+  const video = document.getElementById('cameraVideo');
+  const canvas = document.getElementById('cameraCanvas');
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.getContext('2d').drawImage(video, 0, 0);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+  closeCameraModal();
+  const view = PHOTO_VIEWS[state.currentPhotoView];
+  showLoading(["Processing photo…", "Compressing for a faster upload…", `Labeling as "${view.label}"…`]);
+  processCapturedImage(dataUrl);
+}
+
+function closeCameraModal(){
+  const modal = document.getElementById('cameraModal');
+  if (modal) modal.style.display = 'none';
+  if (cameraStream){
+    cameraStream.getTracks().forEach(t => t.stop());
+    cameraStream = null;
+  }
+}
+
+function showCameraHelp(){
+  let div = document.getElementById('cameraHelpOverlay');
+  if (!div){
+    div = document.createElement('div');
+    div.id = 'cameraHelpOverlay';
+    div.className = 'overlay';
+    document.body.appendChild(div);
+  }
+  div.innerHTML = `
+    <div class="overlay-card">
+      <div class="icon">📷</div>
+      <h3>Camera Not Opening?</h3>
+      <p style="text-align:left;font-size:13px;">Check both, then come back and tap the photo box again:<br/><br/>
+      <b>1. Site permission —</b> tap the icon next to Chrome's address bar → Permissions (or Site settings) → Camera → Allow.<br/><br/>
+      <b>2. Phone permission —</b> phone Settings → Apps → Chrome → Permissions → Camera → Allow.</p>
+      <button class="btn btn-primary" onclick="removeCameraHelp()">Got it</button>
+    </div>`;
+}
+function removeCameraHelp(){
+  const el = document.getElementById('cameraHelpOverlay');
   if (el) el.remove();
 }
 let appStarted = false;
@@ -509,6 +710,21 @@ async function fetchWeather(){
     }
   }catch(e){ /* silent */ }
 }
+/* ======================= REVERSE GEOCODE (via backend) ======================= */
+// Calls Code.gs ?action=address, which tries Mappls -> Google -> Nominatim
+// -> BigDataCloud server-side and returns the best available address.
+async function fetchAddress(){
+  if (!state.lat || !state.lng) return;
+  try{
+    const r = await fetch(`${API_URL}?action=address&lat=${state.lat}&lng=${state.lng}`);
+    const d = await r.json();
+    if (d.ok && d.address && d.address.address){
+      state.address = d.address.address;
+      cacheLocation();
+      renderStatusStrip();
+    }
+  }catch(e){ /* silent — submission still works, Address column just falls back */ }
+}
 function weatherCodeToText(code){
   const map = {0:"Clear",1:"Mostly Clear",2:"Partly Cloudy",3:"Cloudy",45:"Foggy",48:"Foggy",
     51:"Light Drizzle",61:"Light Rain",63:"Rain",65:"Heavy Rain",71:"Snow",80:"Showers",
@@ -520,65 +736,72 @@ function weatherCodeToText(code){
 function onPhotoSelected(input){
   const file = input.files[0];
   if (!file) return;
-  const view = PHOTO_VIEWS[state.currentPhotoView];
-  showLoading(["Processing photo…", "Compressing for a faster upload…", `Labeling as "${view.label}"…`]);
+  showLoading(["Processing photo…", "Compressing for a faster upload…", `Labeling as "${PHOTO_VIEWS[state.currentPhotoView].label}"…`]);
   const reader = new FileReader();
-  reader.onload = (e)=>{
-    const img = new Image();
-    img.onload = ()=>{
-      // Downscale large camera photos (often 3000px+) to keep uploads fast.
-      const MAX_DIM = 1100;
-      let w = img.width, h = img.height;
-      if (Math.max(w,h) > MAX_DIM){
-        const scale = MAX_DIM / Math.max(w,h);
-        w = Math.round(w*scale); h = Math.round(h*scale);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, w, h);
-
-      // Top banner: auto view label (fast, deterministic — printed immediately).
-      const bannerH = Math.max(34, Math.round(h * 0.075));
-      ctx.fillStyle = "rgba(111,91,255,0.88)";
-      ctx.fillRect(0, 0, w, bannerH);
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `bold ${Math.max(14, Math.round(w*0.032))}px sans-serif`;
-      ctx.textBaseline = "middle";
-      ctx.fillText(`VIEW: ${view.label.toUpperCase()}`, Math.round(w*0.03), bannerH/2);
-
-      // Bottom footer: audit identity + GPS (3 lines, no address).
-      const footerH = Math.max(58, Math.round(h * 0.1));
-      ctx.fillStyle = "rgba(0,0,0,0.62)";
-      ctx.fillRect(0, h - footerH, w, footerH);
-
-      const fontSize = Math.max(13, Math.round(w * 0.024));
-      ctx.fillStyle = "#ffffff";
-      ctx.font = `bold ${fontSize}px sans-serif`;
-      const padX = Math.round(w * 0.03);
-      const rowGap = footerH / 3;
-
-      const line1 = `DB Code: ${state.dbCode || "N/A"}  |  DB Name: ${state.dbName || "N/A"}`;
-      const line2 = `Photo by: ${state.soName || "N/A"}  •  Date: ${state.dateOfAudit || "N/A"}`;
-      const latStr = state.lat ? Number(state.lat).toFixed(6) : "N/A";
-      const lngStr = state.lng ? Number(state.lng).toFixed(6) : "N/A";
-      const line3 = `Lat: ${latStr}   Long: ${lngStr}`;
-
-      ctx.fillText(line1, padX, h - footerH + rowGap*0.6);
-      ctx.font = `${Math.round(fontSize*0.85)}px sans-serif`;
-      ctx.fillText(line2, padX, h - footerH + rowGap*1.6);
-      ctx.fillText(line3, padX, h - footerH + rowGap*2.6);
-
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
-      state.photos[view.key] = { dataUrl, aiAnalysis: null };
-      hideLoading();
-      render();
-      runAiAnalysis(view.key);
-    };
-    img.src = e.target.result;
-  };
+  reader.onload = (e)=> processCapturedImage(e.target.result);
   reader.readAsDataURL(file);
+  input.value = ""; // reset so picking again later still fires onchange
+}
+
+// Shared by both capture paths — the in-page live camera (captureFrame,
+// the normal path) and the native-file-input fallback (onPhotoSelected,
+// only used on browsers without getUserMedia). Downscales, stamps the
+// identity/GPS overlay, and saves into state the same way either way.
+function processCapturedImage(srcDataUrl){
+  const view = PHOTO_VIEWS[state.currentPhotoView];
+  const img = new Image();
+  img.onload = ()=>{
+    // Downscale large camera photos (often 3000px+) to keep uploads fast.
+    const MAX_DIM = 1100;
+    let w = img.width, h = img.height;
+    if (Math.max(w,h) > MAX_DIM){
+      const scale = MAX_DIM / Math.max(w,h);
+      w = Math.round(w*scale); h = Math.round(h*scale);
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // Top banner: auto view label (fast, deterministic — printed immediately).
+    const bannerH = Math.max(34, Math.round(h * 0.075));
+    ctx.fillStyle = "rgba(111,91,255,0.88)";
+    ctx.fillRect(0, 0, w, bannerH);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `bold ${Math.max(14, Math.round(w*0.032))}px sans-serif`;
+    ctx.textBaseline = "middle";
+    ctx.fillText(`VIEW: ${view.label.toUpperCase()}`, Math.round(w*0.03), bannerH/2);
+
+    // Bottom footer: audit identity + GPS (3 lines, no address).
+    const footerH = Math.max(58, Math.round(h * 0.1));
+    ctx.fillStyle = "rgba(0,0,0,0.62)";
+    ctx.fillRect(0, h - footerH, w, footerH);
+
+    const fontSize = Math.max(13, Math.round(w * 0.024));
+    ctx.fillStyle = "#ffffff";
+    ctx.font = `bold ${fontSize}px sans-serif`;
+    const padX = Math.round(w * 0.03);
+    const rowGap = footerH / 3;
+
+    const line1 = `DB Code: ${state.dbCode || "N/A"}  |  DB Name: ${state.dbName || "N/A"}`;
+    const line2 = `Photo by: ${state.soName || "N/A"}  •  Date: ${state.dateOfAudit || "N/A"}`;
+    const latStr = state.lat ? Number(state.lat).toFixed(6) : "N/A";
+    const lngStr = state.lng ? Number(state.lng).toFixed(6) : "N/A";
+    const line3 = `Lat: ${latStr}   Long: ${lngStr}`;
+
+    ctx.fillText(line1, padX, h - footerH + rowGap*0.6);
+    ctx.font = `${Math.round(fontSize*0.85)}px sans-serif`;
+    ctx.fillText(line2, padX, h - footerH + rowGap*1.6);
+    ctx.fillText(line3, padX, h - footerH + rowGap*2.6);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    state.photos[view.key] = { dataUrl, aiAnalysis: null };
+    hideLoading();
+    render();
+    runAiAnalysis(view.key);
+  };
+  img.src = srcDataUrl;
 }
 
 function nextPhotoView(){
@@ -670,6 +893,7 @@ function goNext(){
     }
   }
   state.step = Math.min(TOTAL_STEPS, state.step + 1);
+  if (state.step === 3) checkCameraPermission();
   render();
 }
 function goBack(){
@@ -785,7 +1009,8 @@ function generateAndStorePdf(){
     const infoRows = [
       ["DB Code", state.dbCode], ["DB Name", state.dbName], ["DB City/Town", state.dbCity],
       ["Date of Audit", state.dateOfAudit], ["SO Name", state.soName], ["ASM/ASE Name", state.asmName],
-      ["Coordinates (Lat, Long)", `${state.lat}, ${state.lng}`]
+      ["Coordinates (Lat, Long)", `${state.lat}, ${state.lng}`],
+      ["Address", state.address || "-"]
     ];
     infoRows.forEach(([k,v])=>{
       doc.setFont(undefined,'bold'); doc.text(String(k)+":", 30, y);
@@ -856,12 +1081,12 @@ function generateAndStorePdf(){
     const fileName = `StockAudit_${state.dbCode}_${state.dateOfAudit}.pdf`;
     const pdfDataUrl = doc.output('datauristring');
 
-    const reports = JSON.parse(localStorage.getItem('gcpl_reports') || "[]");
+    const reports = JSON.parse(safeStorage.get('gcpl_reports') || "[]");
     reports.unshift({
       fileName, dataUrl: pdfDataUrl, dbCode: state.dbCode, dbName: state.dbName,
       date: state.dateOfAudit, createdAt: Date.now()
     });
-    localStorage.setItem('gcpl_reports', JSON.stringify(reports.slice(0,30)));
+    safeStorage.set('gcpl_reports', JSON.stringify(reports.slice(0,30)));
 
     doc.save(fileName);
     state._lastPdf = { fileName, pdfDataUrl };
@@ -908,7 +1133,8 @@ function openPdfDataUrl(dataUrl){
 }
 
 function showReports(){
-  const reports = JSON.parse(localStorage.getItem('gcpl_reports') || "[]");
+  let reports = [];
+  try{ reports = JSON.parse(safeStorage.get('gcpl_reports') || "[]"); }catch(e){ reports = []; }
   const root = document.getElementById('appRoot');
   document.getElementById('themeLayer').innerHTML = "";
   root.innerHTML = `
@@ -998,23 +1224,33 @@ function render(){
 // in the background to free memory — which would normally wipe all
 // in-memory JS state and dump the SO back to the start screen mid-audit.
 // To prevent that, the in-progress audit (including captured photos) is
-// continuously saved to sessionStorage and restored automatically if the
-// page reloads while an audit is underway.
+// continuously saved and restored automatically if the page reloads
+// while an audit is underway.
+//
+// Uses localStorage, not sessionStorage: Chrome's "Memory Saver" tab
+// discarding on Android can fully destroy a backgrounded tab's session
+// (including sessionStorage) rather than just reloading it — which is
+// why some Chrome users were getting dumped back to the DB Code screen
+// after taking a photo, while phones' default/OEM browsers (which
+// don't discard tabs as aggressively) were unaffected. localStorage is
+// origin-scoped rather than tab-scoped, so it survives that. The
+// 3-hour staleness check below still prevents resurrecting an old
+// abandoned audit.
 const AUDIT_SESSION_KEY = 'gcpl_audit_in_progress';
 
 function persistState(){
   if (state.step >= 5) { clearPersistedState(); return; } // nothing to protect after a successful submit
   try{
     const snapshot = Object.assign({}, state, { submitting:false, lastAudit:null });
-    sessionStorage.setItem(AUDIT_SESSION_KEY, JSON.stringify({ state: snapshot, savedAt: Date.now() }));
+    localStorage.setItem(AUDIT_SESSION_KEY, JSON.stringify({ state: snapshot, savedAt: Date.now() }));
   }catch(e){ /* storage full or unavailable — ignore, this is a best-effort safety net */ }
 }
 function clearPersistedState(){
-  try{ sessionStorage.removeItem(AUDIT_SESSION_KEY); }catch(e){}
+  try{ localStorage.removeItem(AUDIT_SESSION_KEY); }catch(e){}
 }
 function restorePersistedStateIfAny(){
   try{
-    const raw = sessionStorage.getItem(AUDIT_SESSION_KEY);
+    const raw = localStorage.getItem(AUDIT_SESSION_KEY);
     if (!raw) return false;
     const saved = JSON.parse(raw);
     // Only restore if it's recent (avoid resurrecting a stale audit from hours ago).
@@ -1183,15 +1419,18 @@ function stepPhoto(){
 
     ${photo ? '<span class="badge-ok">✓ Captured</span>' : (view.mandatory ? '<span class="badge-req">Required</span>' : '<span class="badge-warn">Optional</span>')}
 
-    <label for="photoInput">
+    <div onclick="handlePhotoTap()">
       <div class="photo-box ${photo ? 'has-photo':''}">
         ${photo
           ? `<img src="${photo.dataUrl}" />`
           : `<div class="photo-icon">📷</div><div>${tapText}</div>`}
       </div>
-    </label>
+    </div>
     <input id="photoInput" type="file" accept="image/*" capture="environment"
       onchange="onPhotoSelected(this)" />
+    <div style="text-align:center;margin-top:8px;">
+      <span style="font-size:11.5px;color:var(--accent);text-decoration:underline;cursor:pointer;" onclick="showCameraHelp()">Camera not opening? Tap for help</span>
+    </div>
 
     ${photo ? aiCardHtml(photo.aiAnalysis) : ''}
 
@@ -1200,7 +1439,7 @@ function stepPhoto(){
         <span class="dot-pulse"></span>
         <b>${state.lat ? `Lat: ${Number(state.lat).toFixed(6)}  ·  Long: ${Number(state.lng).toFixed(6)}` : 'Fetching current location…'}</b>
       </div>
-      <div style="font-size:11px;opacity:.65;margin-top:5px;">Current GPS location — captured automatically</div>
+      <div style="font-size:11px;opacity:.65;margin-top:5px;">${state.address || (state.lat ? 'Detecting address…' : 'Current GPS location — captured automatically')}</div>
     </div>
 
     <div class="btn-row" style="margin-top:18px;">
@@ -1217,7 +1456,9 @@ function stepReview(){
   const rows = [
     ["Date", state.dateOfAudit], ["DB Code", state.dbCode], ["DB Name", state.dbName],
     ["City", state.dbCity], ["SO Name", state.soName], ["ASM/ASE", state.asmName],
-    ["Coordinates", state.lat ? `${Number(state.lat).toFixed(6)}, ${Number(state.lng).toFixed(6)}` : "—"], ["Weather", state.weatherTemp !== "" ? `${state.weatherTemp}°C, ${state.weatherDesc}` : "—"]
+    ["Coordinates", state.lat ? `${Number(state.lat).toFixed(6)}, ${Number(state.lng).toFixed(6)}` : "—"],
+    ["Address", state.address || "Detecting…"],
+    ["Weather", state.weatherTemp !== "" ? `${state.weatherTemp}°C, ${state.weatherDesc}` : "—"]
   ];
   return `
   <div class="card">
@@ -1295,7 +1536,8 @@ function showHtmlReportPreview(){
 
   const infoRows = [["DB Code",state.dbCode],["DB Name",state.dbName],["DB City/Town",state.dbCity],
     ["Date of Audit",state.dateOfAudit],["SO Name",state.soName],["ASM/ASE Name",state.asmName],
-    ["Coordinates",state.lat ? `${state.lat}, ${state.lng}` : "—"]];
+    ["Coordinates",state.lat ? `${state.lat}, ${state.lng}` : "—"],
+    ["Address", state.address || "—"]];
 
   const photosHtml = PHOTO_VIEWS.filter(v=>state.photos[v.key]).map(v =>
     `<div style="margin-bottom:14px;"><img src="${state.photos[v.key].dataUrl}" style="width:100%;border-radius:8px;" /><div style="font-size:12px;color:#666;margin-top:4px;">${v.label}</div></div>`
@@ -1357,6 +1599,7 @@ loadTheme();
 checkVersion();
 requestLocationForce();
 render();
+if (state.step === 3) checkCameraPermission(); // covers restore landing directly on the photo step
 if (wasRestored){
   toast("Your in-progress audit was restored");
 }
