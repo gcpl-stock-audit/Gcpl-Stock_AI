@@ -163,7 +163,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.4.1"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.5.0"; // keep in sync with Code.gs Script Property APP_VERSION
 
 const THEME_COLORS = [
   {a:"#6f5bff", b:"#00d4b8", name:"Violet"},
@@ -682,6 +682,7 @@ let advanceTimer;
 function onQtyInput(key, el){
   state[key] = el.value;
   renderProgress();
+  persistState();
   clearTimeout(advanceTimer);
   advanceTimer = setTimeout(()=>{
     const inputs = Array.from(document.querySelectorAll('.qty-input'));
@@ -897,6 +898,15 @@ function downloadReport(dataUrl, fileName){
 }
 
 /* ======================= MY REPORTS ======================= */
+function openPdfDataUrl(dataUrl){
+  const win = window.open();
+  if (win) {
+    win.document.write(`<iframe src="${dataUrl}" style="border:0;width:100%;height:100vh;"></iframe>`);
+  } else {
+    toast("Please allow pop-ups to view the report");
+  }
+}
+
 function showReports(){
   const reports = JSON.parse(localStorage.getItem('gcpl_reports') || "[]");
   const root = document.getElementById('appRoot');
@@ -911,6 +921,7 @@ function showReports(){
             <div class="report-item">
               <div class="meta"><b>${r.dbCode} — ${r.dbName||''}</b>${r.date||''}</div>
               <div>
+                <button class="mini-btn" onclick='openPdfDataUrl(${JSON.stringify(r.dataUrl)})'>View</button>
                 <button class="mini-btn" onclick='downloadReport(${JSON.stringify(r.dataUrl)},${JSON.stringify(r.fileName)})'>Download</button>
                 <button class="mini-btn" onclick='shareReport(${JSON.stringify(r.dataUrl)},${JSON.stringify(r.fileName)})'>Share</button>
               </div>
@@ -921,7 +932,7 @@ function showReports(){
 }
 
 /* ======================= FIELD BINDING ======================= */
-function bind(key){ return `oninput="state.${key}=this.value;renderProgress();"`; }
+function bind(key){ return `oninput="state.${key}=this.value;renderProgress();persistState();"`; }
 
 /* ======================= DB CODE VALIDATION ======================= */
 // DB Code must always be a plain numeric value — never text — and
@@ -934,6 +945,7 @@ function onDbCodeInput(el){
   state.dbCode = digitsOnly;
   renderStep1Validation();
   renderProgress();
+  persistState();
 }
 function isValidDbCode(code){
   return /^[0-9]{7}$/.test(String(code||"").trim());
@@ -978,6 +990,43 @@ function render(){
   else if (state.step === 3) root.innerHTML = stepPhoto();
   else if (state.step === 4) root.innerHTML = stepReview();
   else if (state.step === 5) root.innerHTML = stepSuccess();
+  persistState();
+}
+
+/* ======================= SURVIVE ANDROID TAB RELOADS ======================= */
+// Opening the camera can cause some Android browsers to reload the tab
+// in the background to free memory — which would normally wipe all
+// in-memory JS state and dump the SO back to the start screen mid-audit.
+// To prevent that, the in-progress audit (including captured photos) is
+// continuously saved to sessionStorage and restored automatically if the
+// page reloads while an audit is underway.
+const AUDIT_SESSION_KEY = 'gcpl_audit_in_progress';
+
+function persistState(){
+  if (state.step >= 5) { clearPersistedState(); return; } // nothing to protect after a successful submit
+  try{
+    const snapshot = Object.assign({}, state, { submitting:false, lastAudit:null });
+    sessionStorage.setItem(AUDIT_SESSION_KEY, JSON.stringify({ state: snapshot, savedAt: Date.now() }));
+  }catch(e){ /* storage full or unavailable — ignore, this is a best-effort safety net */ }
+}
+function clearPersistedState(){
+  try{ sessionStorage.removeItem(AUDIT_SESSION_KEY); }catch(e){}
+}
+function restorePersistedStateIfAny(){
+  try{
+    const raw = sessionStorage.getItem(AUDIT_SESSION_KEY);
+    if (!raw) return false;
+    const saved = JSON.parse(raw);
+    // Only restore if it's recent (avoid resurrecting a stale audit from hours ago).
+    if (!saved.savedAt || Date.now() - saved.savedAt > 3 * 60 * 60 * 1000) {
+      clearPersistedState();
+      return false;
+    }
+    state = Object.assign({}, state, saved.state);
+    return true;
+  }catch(e){
+    return false;
+  }
 }
 
 function renderStatusStrip(){
@@ -1200,12 +1249,90 @@ function stepSuccess(){
     <h2>Audit Submitted</h2>
     <p class="sub">Your report and photo have been saved successfully. A PDF report has also been saved to your device.</p>
     ${pdf ? `
-      <div class="btn-row" style="margin-bottom:12px;">
+      <div class="btn-row" style="margin-bottom:10px;">
         <button class="btn btn-outline" onclick='downloadReport(${JSON.stringify(pdf.pdfDataUrl)},${JSON.stringify(pdf.fileName)})'>Download PDF</button>
         <button class="btn btn-outline" onclick='shareReport(${JSON.stringify(pdf.pdfDataUrl)},${JSON.stringify(pdf.fileName)})'>Share PDF</button>
-      </div>` : ''}
+      </div>
+      <button class="btn btn-ghost" style="margin-bottom:10px;" onclick="openReportInBrowser()">View Report (no PDF app needed)</button>
+      ` : ''}
     <button class="btn btn-primary" onclick="resetForm()">Start New Audit</button>
   </div>`;
+}
+
+/* ======================= NO-PDF-APP-NEEDED PREVIEW ======================= */
+// Some phones have no PDF viewer app at all. Two fallbacks, both work
+// with nothing but a browser:
+//  1. openReportInBrowser() — opens the PDF data URI in a new tab.
+//     Chrome (and most Android browsers) has a BUILT-IN PDF renderer,
+//     so this works on the large majority of phones even with zero
+//     PDF apps installed.
+//  2. If that's not enough, showHtmlReportPreview() renders the exact
+//     same report as plain HTML — no PDF involved at all — and offers
+//     window.print(), which on Android/Chrome can "Save as PDF" or
+//     print directly, again with no separate app required.
+function openReportInBrowser(){
+  const pdf = state._lastPdf;
+  if (!pdf) { showHtmlReportPreview(); return; }
+  const win = window.open();
+  if (win) {
+    win.document.write(`<iframe src="${pdf.pdfDataUrl}" style="border:0;width:100%;height:100vh;"></iframe>`);
+  } else {
+    // Popup blocked, or the browser truly can't render PDFs — fall
+    // back to the pure-HTML view which always works.
+    showHtmlReportPreview();
+  }
+}
+
+function showHtmlReportPreview(){
+  const qtyLabels = {atta:"ATTA (Bags)",maida:"MAIDA (Bags)",sooji:"SOOJI (Bags)",sattu:"SATTU (Bags)",
+    besan:"BESAN (Bags)",dalia:"DALIA (Bags)",others:"OTHERS (Bags)",spicesTotal:"Spices Total (Bags)",
+    haldi:"Haldi Powder (Kgs)",chili:"Chili Powder (Kgs)",dhania:"Dhania Powder (Kgs)",
+    jeeraPowder:"Jeera Powder (Kgs)",jeeraWhole:"Jeera Whole (Kgs)",panchForon:"Panch Foron (Kgs)",
+    methi:"Methi Whole (Kgs)",ajwain:"Ajawan Whole (Kgs)",saunf:"Saunf Whole (Kgs)",
+    sarson:"Sarson Whole (Kgs)",shahiGaramMasala:"Shahi Garam Masala (Kgs)",
+    chickenMasala:"Chicken Masala (Kgs)",meatMasala:"Meat Masala (Kgs)",
+    kashmiriMirch:"Kashmiri Mirch (Kgs)",kalajeera:"Kalajeera Whole (Kgs)"};
+
+  const infoRows = [["DB Code",state.dbCode],["DB Name",state.dbName],["DB City/Town",state.dbCity],
+    ["Date of Audit",state.dateOfAudit],["SO Name",state.soName],["ASM/ASE Name",state.asmName],
+    ["Coordinates",state.lat ? `${state.lat}, ${state.lng}` : "—"]];
+
+  const photosHtml = PHOTO_VIEWS.filter(v=>state.photos[v.key]).map(v =>
+    `<div style="margin-bottom:14px;"><img src="${state.photos[v.key].dataUrl}" style="width:100%;border-radius:8px;" /><div style="font-size:12px;color:#666;margin-top:4px;">${v.label}</div></div>`
+  ).join('');
+
+  const mapLinkHtml = state.lat ? `<p><a href="https://www.google.com/maps/search/?api=1&query=${state.lat},${state.lng}" target="_blank">Open in Google Maps</a></p>` : '';
+
+  const html = `
+    <html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>Stock Audit Report</title>
+    <style>
+      body{font-family:sans-serif;padding:20px;color:#161832;max-width:700px;margin:0 auto;}
+      h1{background:#6f5bff;color:#fff;padding:16px;border-radius:10px;margin:0 0 20px;}
+      table{width:100%;border-collapse:collapse;margin-bottom:20px;}
+      td{padding:8px;border-bottom:1px solid #eee;font-size:14px;}
+      td:first-child{font-weight:700;color:#555;width:40%;}
+      .qty-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:13px;margin-bottom:20px;}
+      .print-btn{position:sticky;top:10px;background:#6f5bff;color:#fff;border:none;padding:12px 20px;border-radius:10px;font-size:15px;font-weight:700;margin-bottom:20px;cursor:pointer;}
+      @media print{ .print-btn{display:none;} }
+    </style></head>
+    <body>
+      <button class="print-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
+      <h1>GCPL Stock Audit Report</h1>
+      <table>${infoRows.map(([k,v])=>`<tr><td>${k}</td><td>${v||'-'}</td></tr>`).join('')}</table>
+      ${mapLinkHtml}
+      <h3>Stock Quantities</h3>
+      <div class="qty-grid">${QUANTITY_FIELDS.map(k=>`<div>${qtyLabels[k]}: <b>${state[k]||0}</b></div>`).join('')}</div>
+      <h3>Godown Photos</h3>
+      ${photosHtml}
+    </body></html>`;
+
+  const win = window.open();
+  if (win) {
+    win.document.write(html);
+    win.document.close();
+  } else {
+    toast("Please allow pop-ups to view the report");
+  }
 }
 
 function resetForm(){
@@ -1225,10 +1352,14 @@ function resetForm(){
 }
 
 /* ======================= INIT ======================= */
+const wasRestored = restorePersistedStateIfAny();
 loadTheme();
 checkVersion();
 requestLocationForce();
 render();
+if (wasRestored){
+  toast("Your in-progress audit was restored");
+}
 </script>
 </body>
 </html>
