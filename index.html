@@ -170,7 +170,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.7.0"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.7.1"; // keep in sync with Code.gs Script Property APP_VERSION
 
 // Some phones/browsers throw the moment localStorage is touched at all —
 // strict-privacy browsers, certain MDM-locked/work-profile devices,
@@ -195,6 +195,45 @@ const safeStorage = {
 // step the SO was on) — so a user-specific bug can actually be diagnosed
 // from the sheet instead of relying on someone forwarding a screenshot.
 // This never throws itself and never blocks the UI.
+
+// BREADCRUMBS: a rolling trail of what the SO actually did right before
+// a crash — which button, which step, which action — since "Script
+// error at step 1" alone doesn't say whether they'd just tapped photo,
+// typed a DB code, or just opened the page. logBreadcrumb() is called
+// at the meaningful interaction points below (not every keystroke).
+const MAX_BREADCRUMBS = 15;
+let actionBreadcrumbs = [];
+function logBreadcrumb(action){
+  try{
+    const t = new Date().toISOString().slice(11,19);
+    actionBreadcrumbs.push(`${t} ${action}`);
+    if (actionBreadcrumbs.length > MAX_BREADCRUMBS) actionBreadcrumbs.shift();
+  }catch(e){}
+}
+
+// CONSOLE CAPTURE: mirrors console.log/warn/error into a small rolling
+// buffer so it can ride along with an error report — a lot of real
+// failures log extra context via console.error just before or after
+// the thrown error, which window.onerror alone never sees. Devtools
+// still show everything normally; this only adds a side-channel copy.
+const MAX_CONSOLE_LINES = 20;
+let consoleBuffer = [];
+(function interceptConsole(){
+  ['log','warn','error'].forEach(function(level){
+    const original = console[level];
+    console[level] = function(){
+      try{
+        const line = Array.prototype.slice.call(arguments).map(function(a){
+          try{ return typeof a === 'string' ? a : JSON.stringify(a); }catch(e){ return String(a); }
+        }).join(' ');
+        consoleBuffer.push('[' + level + '] ' + line.slice(0,300));
+        if (consoleBuffer.length > MAX_CONSOLE_LINES) consoleBuffer.shift();
+      }catch(e){}
+      original.apply(console, arguments);
+    };
+  });
+})();
+
 function reportClientError(message, stack, source){
   try{
     fetch(API_URL, {
@@ -211,7 +250,9 @@ function reportClientError(message, stack, source){
           soName: (typeof state !== "undefined" && state) ? state.soName : "",
           appVersion: APP_VERSION,
           userAgent: navigator.userAgent || "",
-          screen: (screen && screen.width && screen.height) ? `${screen.width}x${screen.height}` : ""
+          screen: (screen && screen.width && screen.height) ? `${screen.width}x${screen.height}` : "",
+          breadcrumbs: actionBreadcrumbs.join(' | ').slice(0, 1200),
+          consoleLog: consoleBuffer.join(' | ').slice(0, 1500)
         }
       })
     }).catch(()=>{});
@@ -487,6 +528,7 @@ function requestLocationForce(){
 
   const onFix = (pos)=>{
     removeLocationOverlay();
+    logBreadcrumb('location fix received (accuracy: ' + Math.round(pos.coords.accuracy||0) + 'm)');
     state.lat = pos.coords.latitude;
     state.lng = pos.coords.longitude;
     fetchWeather();
@@ -608,6 +650,7 @@ let cameraBusy = false;
 
 async function handlePhotoTap(){
   if (cameraBusy) return;
+  logBreadcrumb('tapped photo box (view: ' + PHOTO_VIEWS[state.currentPhotoView].key + ')');
   if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)){
     document.getElementById('photoInput').click(); // old browser fallback
     return;
@@ -620,6 +663,7 @@ async function handlePhotoTap(){
     });
     openCameraModal();
   }catch(err){
+    logBreadcrumb('camera permission denied/failed: ' + (err && err.name));
     showCameraHelp();
   }
   cameraBusy = false;
@@ -648,6 +692,7 @@ function openCameraModal(){
 }
 
 function captureFrame(){
+  logBreadcrumb('captured photo (view: ' + PHOTO_VIEWS[state.currentPhotoView].key + ')');
   const video = document.getElementById('cameraVideo');
   const canvas = document.getElementById('cameraCanvas');
   canvas.width = video.videoWidth;
@@ -892,11 +937,13 @@ function goNext(){
       toast("The complete godown (wide view) photo is mandatory before you continue"); return;
     }
   }
+  logBreadcrumb('goNext: step ' + state.step + ' -> ' + Math.min(TOTAL_STEPS, state.step + 1));
   state.step = Math.min(TOTAL_STEPS, state.step + 1);
   if (state.step === 3) checkCameraPermission();
   render();
 }
 function goBack(){
+  logBreadcrumb('goBack: step ' + state.step + ' -> ' + Math.max(1, state.step - 1));
   state.step = Math.max(1, state.step - 1);
   render();
 }
@@ -921,6 +968,7 @@ function onQtyInput(key, el){
 /* ======================= SUBMIT ======================= */
 async function submitAudit(){
   if (state.submitting) return;
+  logBreadcrumb('submit audit tapped');
   state.submitting = true; render();
   showLoading(["Uploading your photos…", "Saving audit to the sheet…", "Almost done…"]);
 
@@ -1578,6 +1626,7 @@ function showHtmlReportPreview(){
 }
 
 function resetForm(){
+  logBreadcrumb('started new audit (reset)');
   const keepDate = new Date().toISOString().slice(0,10);
   const lat = state.lat, lng = state.lng;
   const wt = state.weatherTemp, wd = state.weatherDesc;
@@ -1595,6 +1644,7 @@ function resetForm(){
 
 /* ======================= INIT ======================= */
 const wasRestored = restorePersistedStateIfAny();
+logBreadcrumb('app init (restored: ' + wasRestored + ')');
 loadTheme();
 checkVersion();
 requestLocationForce();
