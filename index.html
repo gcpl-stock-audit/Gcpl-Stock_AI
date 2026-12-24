@@ -1142,7 +1142,7 @@ function lsSet(key, value){ try{ localStorage.setItem(LS_PREFIX+key, JSON.string
 // staying on stale code until they happen to hard-refresh. This works no
 // matter where the file is hosted (GitHub Pages, S3, etc.) since it reads
 // its own URL rather than a hardcoded host.
-const APP_VERSION = '2026-12-24.153';
+const APP_VERSION = '2026-12-24.154';
 
 // Called right after login for every role — "sync" for DATA (masters/
 // submissions) already happens automatically on login via forceSyncMasters();
@@ -3819,8 +3819,8 @@ function varBlockHtml_(code, ctx){
   if(sel.opt==='not_received' && (!ctx.filled || reasonText_(code))){
     const sapKg = ctx.sapRow ? ctx.sapRow.currentStockKg : 0, txt = reasonText_(code);
     return `<div class="reason-row var-nf" data-varblock="${code}">
-      <div class="var-nf-t">✓ Not available physically</div>
-      <div class="var-nf-s">${ctx.filled ? `SAP shows ${fmtKg(sapKg)} kg, physically available ${fmtKg(enteredKgFor(code))} kg. The shortfall is saved as <b>Stock Not Found</b>.` : `SAP shows ${fmtKg(sapKg)} kg but nothing is physically available. No MFD needed.`}</div>
+      <div class="var-nf-t">✓ Stock Not Found at CNF</div>
+      <div class="var-nf-s">${ctx.filled ? `SAP shows ${fmtKg(sapKg)} kg, physically available ${fmtKg(enteredKgFor(code))} kg. The shortfall is saved as <b>Stock Not Found</b>.` : `SAP shows ${fmtKg(sapKg)} kg but nothing was found physically. No MFD needed.`}</div>
       ${txt ? `<div class="var-preview">Will be saved as: <b>${esc(txt)}</b></div>` : ''}
       <div class="var-nf-h">Some stock is available after all? Enter its MFD and quantity above — only the shortfall is recorded.</div>
       <button type="button" class="btn btn-ghost btn-sm" data-varundo="${code}">Undo</button></div>`;
@@ -3844,7 +3844,7 @@ function varBlockHtml_(code, ctx){
     if(row && row.currentStockKg>0 && !row.extra){
       return `<div class="var-quick2" data-varblock="${code}"><div class="vq-t">No stock to enter for this product?</div>
         <div class="vq-row">
-          <button type="button" class="vq-btn vq-nf" data-notrecv="${code}"><b>✕ Not available physically</b><small>SAP shows ${fmtKg(row.currentStockKg)} kg · no MFD needed</small></button>
+          <button type="button" class="vq-btn vq-nf" data-notrecv="${code}"><b>✕ Stock Not Found</b><small>SAP shows ${fmtKg(row.currentStockKg)} kg · nothing here · no MFD needed</small></button>
           <button type="button" class="vq-btn" data-wrongbtn="${code}"><b>⇄ Different product received</b><small>another product came instead</small></button>
         </div></div>`;
     }
@@ -11348,7 +11348,7 @@ function bindVarEventsOnce_(){
       delete state.draftItems[code];
       state.varianceSel[code] = {opt:'not_received'};
       autoSaveDraft(); rerenderOneRow(code);
-      showToast('Marked as not available physically — SAP quantity is saved as short (Stock Not Found). No MFD needed.');
+      showToast('Marked as Stock Not Found — SAP quantity is saved as short. No MFD needed.');
     } else if(b.dataset.wrongbtn){
       chooseDifferentProduct_(b.dataset.wrongbtn);
     } else if(b.dataset.varmanual){
