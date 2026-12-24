@@ -170,7 +170,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.9.3"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.9.4"; // keep in sync with Code.gs Script Property APP_VERSION
 
 // Some phones/browsers throw the moment localStorage is touched at all —
 // strict-privacy browsers, certain MDM-locked/work-profile devices,
@@ -290,7 +290,7 @@ function todayLocalDateStr(){
 let state = {
   step: 1,
   dateOfAudit: todayLocalDateStr(),
-  dbCode:"", dbName:"", dbCity:"", soCode:"", soName:"", asmName:"",
+  dbCode:"", dbName:"", dbCity:"", dbMasterMatched:false, soCode:"", soName:"", asmName:"",
   atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
   haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
   methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
@@ -1336,18 +1336,54 @@ async function fetchDbMasterFresh(){
 // Called the instant a valid 7-digit DB Code is typed. Fills DB Name and
 // City directly into the DOM (no full render(), so nothing else on the
 // screen flickers or loses focus) — purely local, no network call.
+// When a match IS found, the pulled Name/City get LOCKED (read-only) so
+// they can't be accidentally overwritten; when there's NO match, they
+// stay fully editable so the SO can type them by hand and the audit is
+// never blocked just because a DB Code isn't on the master list yet.
 function autoFillFromDbMaster(code){
-  if (!dbMasterCache) return;
+  if (!dbMasterCache){ unlockDbNameCityFields_(); return; }
   const entry = dbMasterCache[code];
-  if (!entry) return;
-  state.dbName = entry.name;
-  state.dbCity = entry.city;
   const nameInput = document.getElementById('dbNameInput');
   const cityInput = document.getElementById('dbCityInput');
-  if (nameInput) nameInput.value = entry.name;
-  if (cityInput) cityInput.value = entry.city;
+  if (!entry){
+    // This DB Code doesn't match the master — if fields were locked from
+    // a PREVIOUS (now-replaced) DB Code, clear that stale data so it's
+    // not mistaken for this code's details, then unlock for manual entry.
+    if (state.dbMasterMatched){ state.dbName = ""; state.dbCity = ""; }
+    state.dbMasterMatched = false;
+    unlockDbNameCityFields_();
+    renderProgress();
+    persistState();
+    return;
+  }
+  state.dbMasterMatched = true;
+  state.dbName = entry.name;
+  state.dbCity = entry.city;
+  lockDbNameCityFields_(entry.name, entry.city);
   renderProgress();
   persistState();
+}
+
+function lockDbNameCityFields_(name, city){
+  const nameInput = document.getElementById('dbNameInput');
+  const cityInput = document.getElementById('dbCityInput');
+  const lockedStyle = 'background:#f1f1f8;color:var(--text-mid);cursor:not-allowed;';
+  if (nameInput){ nameInput.value = name; nameInput.readOnly = true; nameInput.style.cssText += lockedStyle; }
+  if (cityInput){ cityInput.value = city; cityInput.readOnly = true; cityInput.style.cssText += lockedStyle; }
+}
+function unlockDbNameCityFields_(){
+  const nameInput = document.getElementById('dbNameInput');
+  const cityInput = document.getElementById('dbCityInput');
+  if (nameInput){ nameInput.readOnly = false; nameInput.style.background = ''; nameInput.style.color = ''; nameInput.style.cursor = ''; }
+  if (cityInput){ cityInput.readOnly = false; cityInput.style.background = ''; cityInput.style.color = ''; cityInput.style.cursor = ''; }
+}
+// Safety valve: if the master ever has a wrong Name/City for a DB Code,
+// this lets the SO override instead of being permanently stuck with it.
+function unlockDbFieldsManually(){
+  state.dbMasterMatched = false;
+  logBreadcrumb('manually unlocked DB Name/City (master data overridden)');
+  persistState();
+  render();
 }
 
 /* ======================= USER MASTER (PHONE -> SO CODE/NAME) ======================= */
@@ -1701,9 +1737,17 @@ function stepDetails(){
       ${state.dbCode && !isValidDbCode(state.dbCode) ? `<div style="color:var(--danger);font-size:12px;margin-top:5px;">${dbCodeErrorMessage(state.dbCode)}</div>` : ''}
     </div>
     <div class="field"><label>DB Name *</label>
-      <input id="dbNameInput" type="text" value="${state.dbName}" ${bind('dbName')} placeholder="Distributor name" /></div>
+      <input id="dbNameInput" type="text" value="${state.dbName}"
+        ${state.dbMasterMatched ? 'readonly' : bind('dbName')}
+        placeholder="Distributor name"
+        style="${state.dbMasterMatched ? 'background:#f1f1f8;color:var(--text-mid);cursor:not-allowed;' : ''}" /></div>
     <div class="field"><label>DB City/Town</label>
-      <input id="dbCityInput" type="text" value="${state.dbCity}" ${bind('dbCity')} /></div>
+      <input id="dbCityInput" type="text" value="${state.dbCity}"
+        ${state.dbMasterMatched ? 'readonly' : bind('dbCity')}
+        style="${state.dbMasterMatched ? 'background:#f1f1f8;color:var(--text-mid);cursor:not-allowed;' : ''}" /></div>
+    ${state.dbMasterMatched ? `<div style="margin:-8px 0 14px;text-align:right;">
+      <span style="font-size:11.5px;color:var(--accent);text-decoration:underline;cursor:pointer;" onclick="unlockDbFieldsManually()">Wrong details? Tap to edit</span>
+    </div>` : ''}
     <div class="field"><label>SO Code</label>
       <input type="text" value="${state.soCode || ''}"
         ${state.soCode ? 'readonly' : bind('soCode')}
@@ -1972,7 +2016,7 @@ function resetForm(){
   const wt = state.weatherTemp, wd = state.weatherDesc;
   const soCode = state.soCode, soName = state.soName; // identity persists across audits, not just this one
   state = Object.assign({}, state, {
-    step:1, dbCode:"", dbName:"", dbCity:"", asmName:"",
+    step:1, dbCode:"", dbName:"", dbCity:"", dbMasterMatched:false, asmName:"",
     atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
     haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
     methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
