@@ -170,7 +170,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.9.5"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.9.6"; // keep in sync with Code.gs Script Property APP_VERSION
 
 // Some phones/browsers throw the moment localStorage is touched at all —
 // strict-privacy browsers, certain MDM-locked/work-profile devices,
@@ -1074,9 +1074,26 @@ async function submitAudit(){
       photoUrls[r.key] = r.url;
       if (r.error) console.error(`Photo upload failed (${r.key}):`, r.error);
     });
+
+    // The "wide" (complete godown) photo is MANDATORY — it's the actual
+    // evidence the whole audit exists for. If it failed to upload (weak
+    // network in the field, timeout, etc.), do NOT silently save a row
+    // with no photo at all — that produced several real but useless rows
+    // on 24-Dec-2026 (DB Code entered correctly, photo never made it to
+    // Drive, yet the sheet row was still written). Stop here instead,
+    // keep the in-progress audit intact (nothing is cleared/lost), and
+    // let the SO retry the upload once their connection is better.
+    if (!photoUrls.wide){
+      hideLoading();
+      state.submitting = false;
+      logBreadcrumb('submit blocked: mandatory wide photo failed to upload');
+      toast("Main godown photo didn't upload (weak network?) — audit NOT saved yet. Your details are safe, please retry.");
+      render();
+      return;
+    }
     const failedCount = uploadResults.filter(r=>!r.url).length;
     if (failedCount > 0){
-      toast(`${failedCount} photo(s) failed to upload to Drive — report will save with the links that succeeded`);
+      toast(`${failedCount} optional photo(s) failed to upload — report will save with the links that succeeded`);
     }
 
     // Primary photo link (existing single "Photo Link" column) is the
