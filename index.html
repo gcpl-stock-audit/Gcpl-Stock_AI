@@ -170,7 +170,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.9.0"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.7.1"; // keep in sync with Code.gs Script Property APP_VERSION
 
 // Some phones/browsers throw the moment localStorage is touched at all —
 // strict-privacy browsers, certain MDM-locked/work-profile devices,
@@ -275,22 +275,10 @@ const THEME_COLORS = [
 ];
 
 /* ======================= STATE ======================= */
-// Always use the DEVICE'S LOCAL date for the audit date, never UTC.
-// new Date().toISOString() returns UTC — between midnight and ~5:30am
-// IST that's still "yesterday" in UTC, which was silently shifting the
-// audit date by a day depending on what time of night/morning the SO
-// opened the app. This reads the device's own year/month/day directly.
-function todayLocalDateStr(){
-  const d = new Date();
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth()+1).padStart(2,'0');
-  const dd = String(d.getDate()).padStart(2,'0');
-  return `${yyyy}-${mm}-${dd}`;
-}
 let state = {
   step: 1,
-  dateOfAudit: todayLocalDateStr(),
-  dbCode:"", dbName:"", dbCity:"", soCode:"", soName:"", asmName:"",
+  dateOfAudit: new Date().toISOString().slice(0,10),
+  dbCode:"", dbName:"", dbCity:"", soName:"", asmName:"",
   atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
   haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
   methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
@@ -397,7 +385,7 @@ function setGuideLang(code){
 }
 
 /* ======================= LOADING OVERLAY ======================= */
-function showLoading(messages, useRealProgress){
+function showLoading(messages){
   hideLoading();
   const div = document.createElement('div');
   div.className = 'loading-overlay';
@@ -420,41 +408,19 @@ function showLoading(messages, useRealProgress){
     if (el) el.textContent = messages[i];
   }, 1400);
 
-  // useRealProgress=true skips the fake simulation entirely — the caller
-  // drives the bar itself via setLoadingProgress() using real upload
-  // progress. This is what fixes the "frozen at 92% for 30-40s on a slow
-  // network" feeling during audit submission: a bar that keeps moving
-  // with real numbers reads as "still working," not "stuck."
-  if (!useRealProgress){
-    // Simulated progress for short, indeterminate-duration tasks (photo
-    // processing, etc.) — eases toward 92% and holds, then hideLoading()
-    // jumps it to 100% right before removal so it always feels complete.
-    let pct = 0;
-    div._progressInterval = setInterval(()=>{
-      pct += (92 - pct) * 0.12 + 0.4;
-      if (pct > 92) pct = 92;
-      const p = Math.round(pct);
-      const pctEl = document.getElementById('loadingPct');
-      const barEl = document.getElementById('loadingBarFill');
-      if (pctEl) pctEl.textContent = p + '%';
-      if (barEl) barEl.style.width = p + '%';
-    }, 220);
-  }
-}
-// Drives the loading bar from REAL progress (0..1) instead of the fake
-// simulation — used during audit submission so the bar/percentage
-// actually reflects upload progress on slow networks instead of
-// freezing at a fixed number while the app is still genuinely working.
-function setLoadingProgress(fraction, message){
-  const pctEl = document.getElementById('loadingPct');
-  const barEl = document.getElementById('loadingBarFill');
-  const p = Math.max(0, Math.min(99, Math.round(fraction * 100)));
-  if (pctEl) pctEl.textContent = p + '%';
-  if (barEl) barEl.style.width = p + '%';
-  if (message){
-    const msgEl = document.getElementById('loadingMsg');
-    if (msgEl) msgEl.textContent = message;
-  }
+  // Simulated progress — eases toward 92% and holds, then hideLoading()
+  // jumps it to 100% right before removal so it always feels complete,
+  // never stuck or misleading about real completion.
+  let pct = 0;
+  div._progressInterval = setInterval(()=>{
+    pct += (92 - pct) * 0.12 + 0.4;
+    if (pct > 92) pct = 92;
+    const p = Math.round(pct);
+    const pctEl = document.getElementById('loadingPct');
+    const barEl = document.getElementById('loadingBarFill');
+    if (pctEl) pctEl.textContent = p + '%';
+    if (barEl) barEl.style.width = p + '%';
+  }, 220);
 }
 function hideLoading(){
   const el = document.getElementById('loadingOverlay');
@@ -831,10 +797,7 @@ function processCapturedImage(srcDataUrl){
   const img = new Image();
   img.onload = ()=>{
     // Downscale large camera photos (often 3000px+) to keep uploads fast.
-    // Godown photos just need to be legible for review/AI-analysis, not
-    // print-quality — smaller files upload much faster on the weak
-    // in-warehouse mobile data these audits are usually done over.
-    const MAX_DIM = 950;
+    const MAX_DIM = 1100;
     let w = img.width, h = img.height;
     if (Math.max(w,h) > MAX_DIM){
       const scale = MAX_DIM / Math.max(w,h);
@@ -877,7 +840,7 @@ function processCapturedImage(srcDataUrl){
     ctx.fillText(line2, padX, h - footerH + rowGap*1.6);
     ctx.fillText(line3, padX, h - footerH + rowGap*2.6);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
     state.photos[view.key] = { dataUrl, aiAnalysis: null };
     hideLoading();
     render();
@@ -1003,70 +966,30 @@ function onQtyInput(key, el){
 }
 
 /* ======================= SUBMIT ======================= */
-// Uploads one photo via XMLHttpRequest (not fetch) specifically so we
-// get real upload-progress events (fetch has no upload progress API) —
-// this is what lets the loading bar show genuine progress instead of a
-// fake animation that freezes while a slow network is still working.
-function uploadPhotoWithProgress(payload, onProgress){
-  return new Promise((resolve) => {
-    try{
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', API_URL, true);
-      xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
-      xhr.upload.onprogress = function(e){
-        if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
-      };
-      xhr.onload = function(){
-        try{ resolve(JSON.parse(xhr.responseText)); }
-        catch(e){ resolve({ ok:false, error: 'Invalid response' }); }
-      };
-      xhr.onerror = function(){ resolve({ ok:false, error: 'Network error' }); };
-      xhr.send(JSON.stringify({ action:"uploadPhoto", payload }));
-    }catch(e){ resolve({ ok:false, error: e.message }); }
-  });
-}
-
-// Best-effort report when a submission genuinely took a long time —
-// reuses the same client-error pipeline (device, breadcrumbs, console
-// log all ride along automatically) so a slow-network case is
-// diagnosable from the sheet instead of just "kabhi kabhi slow hai".
-function reportSlowSubmission_(totalMs, uploadResults){
-  try{
-    const summary = uploadResults.map(r => `${r.key}:${r.url?'ok':'failed'}`).join(', ');
-    reportClientError(`Slow submission: ${Math.round(totalMs/1000)}s total (${summary})`, '', 'slow-submission');
-  }catch(e){}
-}
-
 async function submitAudit(){
   if (state.submitting) return;
   logBreadcrumb('submit audit tapped');
   state.submitting = true; render();
-  const submitStartedAt = Date.now();
-  showLoading(["Uploading your photos…"], true); // real-progress mode — see setLoadingProgress calls below
+  showLoading(["Uploading your photos…", "Saving audit to the sheet…", "Almost done…"]);
 
   try{
-    const viewsToUpload = PHOTO_VIEWS.filter(v => state.photos[v.key]);
-    const totalUploads = viewsToUpload.length || 1;
-    // Photo uploads are the slow part on a weak connection — give them
-    // ~85% of the bar, leaving the last ~15% for the (much smaller,
-    // much faster) final submit call, so the bar never sits frozen.
-    const uploadProgress = {};
-    const reportOverall = () => {
-      const vals = Object.values(uploadProgress);
-      const avg = vals.length ? vals.reduce((a,b)=>a+b,0) / totalUploads : 0;
-      setLoadingProgress(avg * 0.85, `Uploading photo${totalUploads>1?'s':''}… ${Math.round(avg*100)}%`);
-    };
-
-    const uploadPromises = viewsToUpload.map(v => {
+    // Upload all 4 views in parallel — much faster than one-by-one.
+    const uploadPromises = PHOTO_VIEWS.map(v => {
       const photo = state.photos[v.key];
-      uploadProgress[v.key] = 0;
-      return uploadPhotoWithProgress({
-        imageBase64: photo.dataUrl,
-        dbCode: state.dbCode, dbName: state.dbName,
-        soName: state.soName, dateOfAudit: state.dateOfAudit,
-        viewLabel: v.label
-      }, (frac) => { uploadProgress[v.key] = frac; reportOverall(); })
-      .then(d => ({ key: v.key, url: d.ok ? d.photoUrl : "", error: d.ok ? null : d.error }));
+      if (!photo) return Promise.resolve({ key: v.key, url: "" });
+      return fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({
+          action: "uploadPhoto",
+          payload: {
+            imageBase64: photo.dataUrl,
+            dbCode: state.dbCode, dbName: state.dbName,
+            soName: state.soName, dateOfAudit: state.dateOfAudit,
+            viewLabel: v.label
+          }
+        })
+      }).then(r=>r.json()).then(d => ({ key: v.key, url: d.ok ? d.photoUrl : "", error: d.ok ? null : d.error }));
     });
     const uploadResults = await Promise.all(uploadPromises);
     const photoUrls = {};
@@ -1082,7 +1005,6 @@ async function submitAudit(){
     // Primary photo link (existing single "Photo Link" column) is the
     // mandatory wide/complete view; the optional rack view goes into
     // its own new "Photo Link - Product Rack" column.
-    setLoadingProgress(0.9, "Saving audit to the sheet…");
     const payload = Object.assign({}, state, {
       photoUrl: photoUrls.wide || "",
       photoUrlProductRack: photoUrls.productRack || ""
@@ -1093,25 +1015,14 @@ async function submitAudit(){
       body: JSON.stringify({ action: "submit", payload })
     });
     const data = await res.json();
-    const totalMs = Date.now() - submitStartedAt;
     if (data.ok){
-      setLoadingProgress(1, "Done!");
-      if (totalMs > 12000) reportSlowSubmission_(totalMs, uploadResults);
       state.step = 5;
       hideLoading();
       state.submitting = false;
       render();
       // Generate the PDF in the background so the success screen shows
-      // immediately — the heavy PDF/image work no longer blocks submit,
-      // and it can never re-trigger a duplicate submission (state.step
-      // is already 5 and the submit button is gone from the screen by
-      // the time this runs). Wrapped again here, even though
-      // generateAndStorePdf has its own try/catch, so nothing thrown by
-      // the render() call right after it can escape uncaught either.
-      setTimeout(()=>{
-        try{ generateAndStorePdf(); }catch(e){ console.error('PDF generation crashed:', e); }
-        try{ render(); }catch(e){ console.error('Post-PDF render crashed:', e); }
-      }, 30);
+      // immediately — the heavy PDF/image work no longer blocks submit.
+      setTimeout(()=>{ generateAndStorePdf(); render(); }, 30);
       return;
     } else {
       toast("Error: " + (data.error || "Submit failed"));
@@ -1145,7 +1056,7 @@ function generateAndStorePdf(){
 
     const infoRows = [
       ["DB Code", state.dbCode], ["DB Name", state.dbName], ["DB City/Town", state.dbCity],
-      ["Date of Audit", state.dateOfAudit], ["SO Code", state.soCode], ["SO Name", state.soName], ["ASM/ASE Name", state.asmName],
+      ["Date of Audit", state.dateOfAudit], ["SO Name", state.soName], ["ASM/ASE Name", state.asmName],
       ["Coordinates (Lat, Long)", `${state.lat}, ${state.lng}`],
       ["Address", state.address || "-"]
     ];
@@ -1297,183 +1208,6 @@ function showReports(){
 /* ======================= FIELD BINDING ======================= */
 function bind(key){ return `oninput="state.${key}=this.value;renderProgress();persistState();"`; }
 
-/* ======================= DB MASTER (INSTANT AUTO-FILL) ======================= */
-// DB Code -> DB Name / City lookup, fetched ONCE from the backend and
-// cached in localStorage — every lookup after that is a plain in-memory
-// object read, so it's instant regardless of network quality. Refreshed
-// in the background once a day; the device keeps using yesterday's
-// cache (better than nothing) while a fresh copy downloads.
-let dbMasterCache = null; // { "1000192": {name:"...", city:"..."} , ... }
-const DB_MASTER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-function initDbMaster(){
-  try{
-    const raw = safeStorage.get('gcpl_db_master');
-    if (raw){
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.data) dbMasterCache = parsed.data;
-      if (parsed && parsed.savedAt && (Date.now() - parsed.savedAt < DB_MASTER_MAX_AGE_MS)){
-        return; // cache is fresh enough — skip the network fetch entirely
-      }
-    }
-  }catch(e){ /* fall through to a fresh fetch */ }
-  fetchDbMasterFresh();
-}
-
-async function fetchDbMasterFresh(){
-  try{
-    const r = await fetch(`${API_URL}?action=dbMaster`);
-    const d = await r.json();
-    if (d.ok && Array.isArray(d.master)){
-      const map = {};
-      d.master.forEach(m => { if (m.code) map[m.code] = { name: m.name || "", city: m.city || "" }; });
-      dbMasterCache = map;
-      safeStorage.set('gcpl_db_master', JSON.stringify({ data: map, savedAt: Date.now() }));
-    }
-  }catch(e){ /* silent — SO can still type DB Name/City manually as before */ }
-}
-
-// Called the instant a valid 7-digit DB Code is typed. Fills DB Name and
-// City directly into the DOM (no full render(), so nothing else on the
-// screen flickers or loses focus) — purely local, no network call.
-function autoFillFromDbMaster(code){
-  if (!dbMasterCache) return;
-  const entry = dbMasterCache[code];
-  if (!entry) return;
-  state.dbName = entry.name;
-  state.dbCity = entry.city;
-  const nameInput = document.getElementById('dbNameInput');
-  const cityInput = document.getElementById('dbCityInput');
-  if (nameInput) nameInput.value = entry.name;
-  if (cityInput) cityInput.value = entry.city;
-  renderProgress();
-  persistState();
-}
-
-/* ======================= USER MASTER (PHONE -> SO CODE/NAME) ======================= */
-// Same one-fetch-per-day, cache-on-device pattern as DB Master above.
-let userMasterCache = null; // { "9831052369": {soCode:"...", soName:"..."} }
-const USER_MASTER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-async function initUserMaster(){
-  try{
-    const raw = safeStorage.get('gcpl_user_master');
-    if (raw){
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.data) userMasterCache = parsed.data;
-      if (parsed && parsed.savedAt && (Date.now() - parsed.savedAt < USER_MASTER_MAX_AGE_MS)){
-        return; // cache is fresh enough — skip the network fetch entirely
-      }
-    }
-  }catch(e){ /* fall through to a fresh fetch */ }
-  await fetchUserMasterFresh();
-}
-
-async function fetchUserMasterFresh(){
-  try{
-    const r = await fetch(`${API_URL}?action=userMaster`);
-    const d = await r.json();
-    if (d.ok && Array.isArray(d.users)){
-      const map = {};
-      d.users.forEach(u => { if (u.phone) map[u.phone] = { soCode: u.soCode || "", soName: u.soName || "" }; });
-      userMasterCache = map;
-      safeStorage.set('gcpl_user_master', JSON.stringify({ data: map, savedAt: Date.now() }));
-    }
-  }catch(e){ /* silent — checkUserIdentity()'s "not found" path handles a still-empty cache */ }
-}
-
-/* ======================= USER IDENTITY GATE (PHONE NUMBER, ONCE) ======================= */
-// Blocks the app (like the location-permission overlay does) until the
-// SO's phone number resolves to a real entry in the User Master sheet —
-// this is what lets SO Code/Name auto-fill correctly and stay locked
-// instead of being typed by hand each time. Resolves instantly on every
-// visit after the first, since the phone number and the master lookup
-// are both cached on-device.
-async function checkUserIdentity(){
-  const savedPhone = safeStorage.get('gcpl_user_phone');
-  if (!savedPhone){
-    showUserIdentityOverlay();
-    return;
-  }
-  if (!userMasterCache) await initUserMaster();
-  const entry = userMasterCache ? userMasterCache[savedPhone] : null;
-  if (entry){
-    state.soCode = entry.soCode;
-    state.soName = entry.soName;
-    onUserIdentityReady();
-  } else {
-    // Saved number doesn't match the master — don't silently continue
-    // with a blank/wrong identity, ask again instead.
-    showUserIdentityOverlay(true);
-  }
-}
-
-function onUserIdentityReady(){
-  removeUserIdentityOverlay();
-  persistState();
-  requestLocationForce(); // only start the location gate once identity is settled, so the two overlays never stack
-}
-
-function showUserIdentityOverlay(notFound){
-  let div = document.getElementById('userIdOverlay');
-  if (!div){
-    div = document.createElement('div');
-    div.id = 'userIdOverlay';
-    div.className = 'overlay';
-    document.body.appendChild(div);
-  }
-  div.innerHTML = `
-    <div class="overlay-card">
-      <div class="icon">👤</div>
-      <h3>${notFound ? "Number Not Found" : "Enter Your Phone Number"}</h3>
-      <p>${notFound
-        ? "This phone number isn't in the SO master list. Check for a typo, or contact your ASM/Admin to get added."
-        : "Enter your registered mobile number once — your SO Code and Name will be filled in automatically every time after this."}</p>
-      <input id="userPhoneInput" type="tel" inputmode="numeric" pattern="[0-9]*" maxlength="10"
-        placeholder="10-digit mobile number"
-        style="width:100%;padding:12px 13px;border-radius:12px;border:1.5px solid #e7e8f2;font-size:15px;margin-bottom:14px;text-align:center;letter-spacing:1px;box-sizing:border-box;" />
-      <button class="btn btn-primary" onclick="submitUserIdentity()">Continue</button>
-    </div>`;
-  const input = document.getElementById('userPhoneInput');
-  if (input){
-    setTimeout(()=>input.focus(), 50);
-    input.addEventListener('keydown', (e)=>{ if (e.key === 'Enter') submitUserIdentity(); });
-  }
-}
-function removeUserIdentityOverlay(){
-  const el = document.getElementById('userIdOverlay');
-  if (el) el.remove();
-}
-async function submitUserIdentity(){
-  const input = document.getElementById('userPhoneInput');
-  const phone = (input ? input.value : "").replace(/\D/g,"").trim();
-  if (!/^[0-9]{10}$/.test(phone)){
-    toast("Please enter a valid 10-digit mobile number");
-    return;
-  }
-  if (!userMasterCache) await initUserMaster();
-  const entry = userMasterCache ? userMasterCache[phone] : null;
-  if (!entry){
-    toast("This number isn't in the SO master list");
-    showUserIdentityOverlay(true);
-    return;
-  }
-  safeStorage.set('gcpl_user_phone', phone);
-  state.soCode = entry.soCode;
-  state.soName = entry.soName;
-  logBreadcrumb('identity resolved via phone entry');
-  onUserIdentityReady();
-}
-// "Not you?" — clears the saved phone number and re-shows the entry
-// overlay, for a shared/handed-down device or a typo that got saved.
-function resetUserIdentity(){
-  safeStorage.remove('gcpl_user_phone');
-  state.soCode = "";
-  state.soName = "";
-  render();
-  checkUserIdentity();
-}
-
 /* ======================= DB CODE VALIDATION ======================= */
 // DB Code must always be a plain numeric value — never text — and
 // exactly 7 digits, no more, no less.
@@ -1486,10 +1220,6 @@ function onDbCodeInput(el){
   renderStep1Validation();
   renderProgress();
   persistState();
-  if (digitsOnly.length === 7){
-    autoFillFromDbMaster(digitsOnly);
-    fetchLastAudit();
-  }
 }
 function isValidDbCode(code){
   return /^[0-9]{7}$/.test(String(code||"").trim());
@@ -1640,18 +1370,11 @@ function stepDetails(){
       ${state.dbCode && !isValidDbCode(state.dbCode) ? `<div style="color:var(--danger);font-size:12px;margin-top:5px;">${dbCodeErrorMessage(state.dbCode)}</div>` : ''}
     </div>
     <div class="field"><label>DB Name *</label>
-      <input id="dbNameInput" type="text" value="${state.dbName}" ${bind('dbName')} placeholder="Distributor name" /></div>
+      <input type="text" value="${state.dbName}" ${bind('dbName')} placeholder="Distributor name" /></div>
     <div class="field"><label>DB City/Town</label>
-      <input id="dbCityInput" type="text" value="${state.dbCity}" ${bind('dbCity')} /></div>
-    <div class="field"><label>SO Code</label>
-      <input type="text" value="${state.soCode || ''}" readonly
-        style="background:#f1f1f8;color:var(--text-mid);cursor:not-allowed;" />
-    </div>
+      <input type="text" value="${state.dbCity}" ${bind('dbCity')} /></div>
     <div class="field"><label>SO Name *</label>
       <input type="text" value="${state.soName}" ${bind('soName')} /></div>
-    <div style="margin:-8px 0 14px;text-align:right;">
-      <span style="font-size:11.5px;color:var(--accent);text-decoration:underline;cursor:pointer;" onclick="resetUserIdentity()">Not you? Reset phone number</span>
-    </div>
     <div class="field"><label>ASM/ASE Name</label>
       <input type="text" value="${state.asmName}" ${bind('asmName')} /></div>
     <button class="btn btn-primary" onclick="goNext()">Continue</button>
@@ -1780,7 +1503,7 @@ function stepPhoto(){
 function stepReview(){
   const rows = [
     ["Date", state.dateOfAudit], ["DB Code", state.dbCode], ["DB Name", state.dbName],
-    ["City", state.dbCity], ["SO Code", state.soCode], ["SO Name", state.soName], ["ASM/ASE", state.asmName],
+    ["City", state.dbCity], ["SO Name", state.soName], ["ASM/ASE", state.asmName],
     ["Coordinates", state.lat ? `${Number(state.lat).toFixed(6)}, ${Number(state.lng).toFixed(6)}` : "—"],
     ["Address", state.address || "Detecting…"],
     ["Weather", state.weatherTemp !== "" ? `${state.weatherTemp}°C, ${state.weatherDesc}` : "—"]
@@ -1860,7 +1583,7 @@ function showHtmlReportPreview(){
     kashmiriMirch:"Kashmiri Mirch (Kgs)",kalajeera:"Kalajeera Whole (Kgs)"};
 
   const infoRows = [["DB Code",state.dbCode],["DB Name",state.dbName],["DB City/Town",state.dbCity],
-    ["Date of Audit",state.dateOfAudit],["SO Code",state.soCode],["SO Name",state.soName],["ASM/ASE Name",state.asmName],
+    ["Date of Audit",state.dateOfAudit],["SO Name",state.soName],["ASM/ASE Name",state.asmName],
     ["Coordinates",state.lat ? `${state.lat}, ${state.lng}` : "—"],
     ["Address", state.address || "—"]];
 
@@ -1904,18 +1627,17 @@ function showHtmlReportPreview(){
 
 function resetForm(){
   logBreadcrumb('started new audit (reset)');
-  const keepDate = todayLocalDateStr();
+  const keepDate = new Date().toISOString().slice(0,10);
   const lat = state.lat, lng = state.lng;
   const wt = state.weatherTemp, wd = state.weatherDesc;
-  const soCode = state.soCode, soName = state.soName; // identity persists across audits, not just this one
   state = Object.assign({}, state, {
-    step:1, dbCode:"", dbName:"", dbCity:"", asmName:"",
+    step:1, dbCode:"", dbName:"", dbCity:"", soName:"", asmName:"",
     atta:"", maida:"", sooji:"", sattu:"", besan:"", dalia:"", others:"", spicesTotal:"",
     haldi:"", chili:"", dhania:"", jeeraPowder:"", jeeraWhole:"", panchForon:"",
     methi:"", ajwain:"", saunf:"", sarson:"", shahiGaramMasala:"", chickenMasala:"",
     meatMasala:"", kashmiriMirch:"", kalajeera:"",
     photos:{}, currentPhotoView:0, dateOfAudit: keepDate,
-    lat, lng, weatherTemp:wt, weatherDesc:wd, soCode, soName, lastAudit:null
+    lat, lng, weatherTemp:wt, weatherDesc:wd, lastAudit:null
   });
   render();
 }
@@ -1925,8 +1647,7 @@ const wasRestored = restorePersistedStateIfAny();
 logBreadcrumb('app init (restored: ' + wasRestored + ')');
 loadTheme();
 checkVersion();
-initDbMaster();
-checkUserIdentity(); // resolves identity first, then starts the location gate itself (see onUserIdentityReady)
+requestLocationForce();
 render();
 if (state.step === 3) checkCameraPermission(); // covers restore landing directly on the photo step
 if (wasRestored){
