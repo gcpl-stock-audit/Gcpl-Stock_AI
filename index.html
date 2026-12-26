@@ -170,7 +170,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.9.6"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.9.7"; // keep in sync with Code.gs Script Property APP_VERSION
 
 // Some phones/browsers throw the moment localStorage is touched at all —
 // strict-privacy browsers, certain MDM-locked/work-profile devices,
@@ -1007,23 +1007,48 @@ function onQtyInput(key, el){
 // get real upload-progress events (fetch has no upload progress API) —
 // this is what lets the loading bar show genuine progress instead of a
 // fake animation that freezes while a slow network is still working.
-function uploadPhotoWithProgress(payload, onProgress){
-  return new Promise((resolve) => {
+// IMPORTANT (fixed in 1.9.7): this used to be an XMLHttpRequest with an
+// xhr.upload.onprogress listener. Attaching ANY upload listener forces
+// the browser to send a CORS preflight (OPTIONS) request first, and a
+// Google Apps Script web app can't answer a preflight — so EVERY photo
+// upload from the GitHub-Pages-hosted app failed with "Network error"
+// (all audits since 1.9.0 saved with no photo, and 1.9.6 then blocked
+// them). A plain fetch() with a text/plain body is a "simple" request,
+// needs no preflight, and works. fetch has no upload-progress events,
+// so progress is an honest estimate that creeps toward 95% while the
+// upload runs and only reaches 100% when the server actually confirms.
+// Retries up to 2 more times before giving up.
+async function uploadPhotoWithProgress(payload, onProgress){
+  let lastError = 'Unknown error';
+  for (let attempt = 1; attempt <= 3; attempt++){
+    let frac = 0;
+    if (onProgress) onProgress(0);
+    const creep = setInterval(() => {
+      frac += (0.95 - frac) * 0.06;
+      if (onProgress) onProgress(frac);
+    }, 400);
     try{
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', API_URL, true);
-      xhr.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
-      xhr.upload.onprogress = function(e){
-        if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
-      };
-      xhr.onload = function(){
-        try{ resolve(JSON.parse(xhr.responseText)); }
-        catch(e){ resolve({ ok:false, error: 'Invalid response' }); }
-      };
-      xhr.onerror = function(){ resolve({ ok:false, error: 'Network error' }); };
-      xhr.send(JSON.stringify({ action:"uploadPhoto", payload }));
-    }catch(e){ resolve({ ok:false, error: e.message }); }
-  });
+      const res = await fetch(API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify({ action:"uploadPhoto", payload })
+      });
+      const d = await res.json();
+      clearInterval(creep);
+      if (d && d.ok){
+        if (onProgress) onProgress(1);
+        return d;
+      }
+      lastError = (d && d.error) ? d.error : 'Server rejected the upload';
+    }catch(e){
+      clearInterval(creep);
+      lastError = e && e.message ? e.message : 'Network error';
+    }
+    logBreadcrumb('photo upload attempt ' + attempt + ' failed: ' + lastError);
+    if (attempt < 3) await new Promise(r => setTimeout(r, 1500 * attempt));
+  }
+  try{ reportClientError('Photo upload failed after 3 attempts: ' + lastError, '', 'photo-upload'); }catch(e){}
+  return { ok:false, error: lastError };
 }
 
 // Best-effort report when a submission genuinely took a long time —
@@ -1087,7 +1112,7 @@ async function submitAudit(){
       hideLoading();
       state.submitting = false;
       logBreadcrumb('submit blocked: mandatory wide photo failed to upload');
-      toast("Main godown photo didn't upload (weak network?) — audit NOT saved yet. Your details are safe, please retry.");
+      toast("Main godown photo could not be uploaded after 3 tries — audit NOT saved yet. Your details are safe, please check your internet and tap Submit again.");
       render();
       return;
     }
