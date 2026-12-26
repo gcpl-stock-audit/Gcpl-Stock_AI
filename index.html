@@ -170,7 +170,7 @@
 <script>
 /* ======================= CONFIG ======================= */
 const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
-const APP_VERSION = "1.9.7"; // keep in sync with Code.gs Script Property APP_VERSION
+const APP_VERSION = "1.9.8"; // keep in sync with Code.gs Script Property APP_VERSION
 
 // Some phones/browsers throw the moment localStorage is touched at all —
 // strict-privacy browsers, certain MDM-locked/work-profile devices,
@@ -1382,8 +1382,20 @@ async function fetchDbMasterFresh(){
 // they can't be accidentally overwritten; when there's NO match, they
 // stay fully editable so the SO can type them by hand and the audit is
 // never blocked just because a DB Code isn't on the master list yet.
+// If a DB Code is not in the on-device copy, the master may have been
+// updated since this phone last downloaded it — so re-download it ONCE
+// (at most every 2 minutes) and fill the details in if the code is now found.
+let dbMasterLastMissRefetchAt = 0;
+function refetchDbMasterOnMiss_(code){
+  if (Date.now() - dbMasterLastMissRefetchAt < 120000) return;
+  dbMasterLastMissRefetchAt = Date.now();
+  fetchDbMasterFresh().then(() => {
+    if (state.dbCode === code && dbMasterCache && dbMasterCache[code]) autoFillFromDbMaster(code);
+  }).catch(() => {});
+}
+
 function autoFillFromDbMaster(code){
-  if (!dbMasterCache){ unlockDbNameCityFields_(); return; }
+  if (!dbMasterCache){ unlockDbNameCityFields_(); refetchDbMasterOnMiss_(code); return; }
   const entry = dbMasterCache[code];
   const nameInput = document.getElementById('dbNameInput');
   const cityInput = document.getElementById('dbCityInput');
@@ -1396,6 +1408,7 @@ function autoFillFromDbMaster(code){
     unlockDbNameCityFields_();
     renderProgress();
     persistState();
+    refetchDbMasterOnMiss_(code);
     return;
   }
   state.dbMasterMatched = true;
@@ -1573,7 +1586,13 @@ async function submitUserIdentity(){
     return;
   }
   if (!userMasterCache) await initUserMaster();
-  const entry = userMasterCache ? userMasterCache[phone] : null;
+  let entry = userMasterCache ? userMasterCache[phone] : null;
+  if (!entry){
+    // The SO list may have been updated after this phone last downloaded
+    // it, so check the live list once before saying "Number Not Found".
+    await fetchUserMasterFresh();
+    entry = userMasterCache ? userMasterCache[phone] : null;
+  }
   if (!entry){
     showUserIdentityOverlay(true, phone);
     return;
