@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>GCPL Stock Audit – Master Data Upload</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --card:#ffffff; --ink:#1b2437; --mid:#5b6478; --soft:#8b93a7; --line:#e3e7f0;
+    --brand:#3b3fbf; --brand-dk:#2d3099; --brand-bg:#eceefd;
+    --green:#16794a; --green-bg:#e6f6ee; --amber:#9a5b00; --amber-bg:#fff3de;
+    --red:#b42318; --red-bg:#fde9e7; --grey-bg:#eef0f5; --blue:#1d5fb4; --blue-bg:#e5f0fd;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--ink);line-height:1.45;-webkit-font-smoothing:antialiased}
+  header{background:linear-gradient(135deg,#2d3099,#3b3fbf 60%,#5457d6);color:#fff;padding:20px 24px}
+  .wrap{max-width:1080px;margin:0 auto}
+  header .row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  header h1{margin:0;font-size:20px;font-weight:700;letter-spacing:.2px}
+  header p{margin:2px 0 0;font-size:13px;opacity:.85}
+  main{padding:22px 16px 60px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:18px;box-shadow:0 1px 2px rgba(20,28,60,.04)}
+  .card h2{margin:0 0 4px;font-size:16px}
+  .card .sub{margin:0 0 14px;color:var(--mid);font-size:13px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:720px){.grid2{grid-template-columns:1fr}}
+  .stat{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:#fbfcff}
+  .stat .lbl{font-size:12px;color:var(--mid);text-transform:uppercase;letter-spacing:.6px;font-weight:600}
+  .stat .num{font-size:30px;font-weight:700;margin:2px 0}
+  .stat .meta{font-size:12px;color:var(--soft)}
+  .pill{display:inline-block;font-size:11px;font-weight:600;border-radius:999px;padding:2px 9px;vertical-align:middle}
+  .pill.green{background:var(--green-bg);color:var(--green)}
+  .pill.amber{background:var(--amber-bg);color:var(--amber)}
+  .pill.red{background:var(--red-bg);color:var(--red)}
+  .pill.grey{background:var(--grey-bg);color:var(--mid)}
+  .pill.blue{background:var(--blue-bg);color:var(--blue)}
+  .btn{appearance:none;border:0;border-radius:10px;padding:11px 18px;font-size:14px;font-weight:600;cursor:pointer;background:var(--brand);color:#fff;transition:.15s}
+  .btn:hover{background:var(--brand-dk)}
+  .btn:disabled{background:#c5c9de;cursor:not-allowed}
+  .btn.ghost{background:#fff;color:var(--brand);border:1px solid #cfd3f0}
+  .btn.ghost:hover{background:var(--brand-bg)}
+  .btn.small{padding:7px 12px;font-size:12.5px}
+  .btn.light{background:rgba(255,255,255,.16);color:#fff}
+  .btn.light:hover{background:rgba(255,255,255,.28)}
+  input[type=password],input[type=text]{width:100%;padding:12px 14px;border:1px solid #cdd2e3;border-radius:10px;font-size:15px;outline:none}
+  input:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(59,63,191,.15)}
+  .tabs{display:inline-flex;background:var(--grey-bg);border-radius:12px;padding:4px;margin-bottom:14px}
+  .tab{border:0;background:transparent;padding:9px 20px;border-radius:9px;font-size:14px;font-weight:600;color:var(--mid);cursor:pointer}
+  .tab.active{background:#fff;color:var(--brand);box-shadow:0 1px 3px rgba(20,28,60,.12)}
+  .drop{border:2px dashed #c3c8e6;border-radius:14px;background:#fafbff;padding:30px 16px;text-align:center;cursor:pointer;transition:.15s}
+  .drop:hover,.drop.over{border-color:var(--brand);background:var(--brand-bg)}
+  .drop .big{font-size:15px;font-weight:600}
+  .drop .small{font-size:12.5px;color:var(--mid);margin-top:4px}
+  .file-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:13px;color:var(--mid)}
+  .file-line b{color:var(--ink)}
+  .tiles{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin:16px 0 12px}
+  @media(max-width:860px){.tiles{grid-template-columns:repeat(3,1fr)}}
+  @media(max-width:480px){.tiles{grid-template-columns:repeat(2,1fr)}}
+  .tile{border:1px solid var(--line);border-radius:12px;padding:11px 12px;cursor:pointer;background:#fff;text-align:left;transition:.12s}
+  .tile:hover{border-color:#b8bde6}
+  .tile.on{border-color:var(--brand);box-shadow:0 0 0 2px rgba(59,63,191,.18)}
+  .tile .n{font-size:22px;font-weight:700}
+  .tile .t{font-size:11.5px;color:var(--mid);font-weight:600}
+  .tile.new .n{color:var(--green)} .tile.update .n{color:var(--amber)} .tile.invalid .n{color:var(--red)} .tile.same .n,.tile.dup .n{color:var(--mid)}
+  .opts{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:6px 0 14px}
+  label.chk{display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer}
+  label.chk input{width:17px;height:17px;accent-color:var(--brand)}
+  .tbl-wrap{overflow:auto;max-height:420px;border:1px solid var(--line);border-radius:12px}
+  table{border-collapse:collapse;width:100%;font-size:13px}
+  th{position:sticky;top:0;background:#f3f5fb;text-align:left;padding:9px 12px;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px;color:var(--mid);border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:8px 12px;border-bottom:1px solid #f0f2f8;vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  .muted{color:var(--soft)}
+  .note{font-size:12px;color:var(--mid)}
+  .err{background:var(--red-bg);color:var(--red);border-radius:10px;padding:10px 14px;font-size:13.5px;margin-top:10px}
+  .ok{background:var(--green-bg);color:var(--green);border-radius:10px;padding:12px 14px;font-size:14px;margin-top:12px}
+  .hint{background:var(--blue-bg);color:#17467e;border-radius:10px;padding:10px 14px;font-size:13px;margin-top:12px}
+  .hidden{display:none!important}
+  .center{max-width:420px;margin:60px auto 0}
+  .spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(255,255,255,.5);border-top-color:#fff;border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px;margin-right:8px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .toolbar{display:flex;gap:8px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap row">
+    <div>
+      <h1>GCPL Stock Audit &middot; Master Data</h1>
+      <p>Upload the DB Master and SO Master. Duplicates are skipped automatically.</p>
+    </div>
+    <div class="toolbar">
+      <button class="btn light small hidden" id="lockBtn" onclick="lockDashboard()">Lock</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- ============ ADMIN KEY GATE ============ -->
+  <div class="wrap center" id="gate">
+    <div class="card">
+      <h2>Admin access</h2>
+      <p class="sub">Enter the admin key to continue.</p>
+      <input type="password" id="keyInput" placeholder="Admin key" autocomplete="off" onkeydown="if(event.key==='Enter')unlock()">
+      <div class="err hidden" id="gateErr"></div>
+      <div style="margin-top:14px"><button class="btn" id="gateBtn" onclick="unlock()" style="width:100%">Continue</button></div>
+    </div>
+  </div>
+
+  <!-- ============ DASHBOARD ============ -->
+  <div class="wrap hidden" id="dash">
+
+    <div class="card">
+      <h2>Current master data</h2>
+      <p class="sub">What the Sales Officers' app is using right now.</p>
+      <div class="grid2">
+        <div class="stat">
+          <div class="lbl">DB Master <span class="pill grey" id="dbSrc">&hellip;</span></div>
+          <div class="num" id="dbCount">&ndash;</div>
+          <div class="meta">Distributors (Code, Name, City)</div>
+          <div style="margin-top:10px"><button class="btn ghost small" onclick="downloadCurrent('db')">Download current list</button></div>
+        </div>
+        <div class="stat">
+          <div class="lbl">SO Master <span class="pill grey" id="soSrc">&hellip;</span></div>
+          <div class="num" id="soCount">&ndash;</div>
+          <div class="meta">Sales Officers (Phone, Name, SO Code)</div>
+          <div style="margin-top:10px"><button class="btn ghost small" onclick="downloadCurrent('so')">Download current list</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Upload new master file</h2>
+      <p class="sub">Pick the master type, then drop the Excel / CSV file. You will see a preview before anything is saved.</p>
+
+      <div class="tabs">
+        <button class="tab active" id="tab-db" onclick="setType('db')">DB Master</button>
+        <button class="tab" id="tab-so" onclick="setType('so')">SO Master</button>
+      </div>
+
+      <div class="drop" id="drop" onclick="document.getElementById('file').click()">
+        <div class="big" id="dropTitle">Drop the DB Master file here, or click to choose</div>
+        <div class="small" id="dropHint">Columns needed: Distributor Code, Distributor Name, City &middot; .xlsx / .xls / .csv</div>
+      </div>
+      <input type="file" id="file" accept=".xlsx,.xls,.csv" class="hidden">
+      <div style="margin-top:8px"><button class="btn ghost small" onclick="downloadTemplate()">Download blank template</button></div>
+
+      <div class="err hidden" id="parseErr"></div>
+
+      <div id="previewBox" class="hidden">
+        <div class="file-line" id="fileLine"></div>
+
+        <div class="tiles" id="tiles"></div>
+
+        <div class="opts">
+          <label class="chk"><input type="checkbox" id="optOverwrite" checked onchange="recompute()"> Update existing entries when their details have changed</label>
+          <div class="note" id="uploadNote"></div>
+        </div>
+
+        <div class="tbl-wrap"><table id="tbl"></table></div>
+        <div class="note" id="tblNote" style="margin-top:6px"></div>
+
+        <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button class="btn" id="uploadBtn" onclick="doUpload()" disabled>Upload</button>
+          <button class="btn ghost" onclick="clearFile()">Cancel</button>
+        </div>
+        <div class="err hidden" id="uploadErr"></div>
+      </div>
+
+      <div class="ok hidden" id="doneBox"></div>
+    </div>
+
+    <div class="card">
+      <h2>Upload report</h2>
+      <p class="sub">The last 15 uploads. Dates and times are in IST.</p>
+      <div class="tbl-wrap" style="max-height:340px"><table id="rptTbl"><tr><td class="muted">Loading&hellip;</td></tr></table></div>
+      <div class="hint">Phones pick up a new master automatically: immediately when an SO number or DB Code is not found, otherwise within 24 hours.</div>
+    </div>
+  </div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+/* ============ CONFIG ============ */
+const API_URL = "https://script.google.com/macros/s/AKfycbz7i34IVvrrpbui2SDIgmq-b5-IgSUMPvH1Cfz3HKWwxAF0lYoKOXMyoworr4AL6OxV5Q/exec";
+const MAX_ROWS_PER_UPLOAD = 5000;
+const MAX_TABLE_ROWS = 400;
+
+/* ============ STATE ============ */
+let adminKey = "";
+let type = "db";                 // 'db' | 'so'
+let existing = { db: null, so: null };   // maps of current master
+let parsed = null;               // { fileName, sheetName, items:[...] , cols }
+let filter = "all";
+let results = [];                // classified rows
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+/* ============ API ============ */
+async function apiGet(action){
+  const r = await fetch(`${API_URL}?action=${action}&t=${Date.now()}`);
+  return r.json();
+}
+async function apiPost(action, payload){
+  const r = await fetch(API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },   // simple request: no CORS preflight
+    body: JSON.stringify({ action, payload })
+  });
+  return r.json();
+}
+
+/* ============ ACCESS ============ */
+async function unlock(){
+  const key = $('keyInput').value.trim();
+  if (!key){ showGateErr("Please enter the admin key."); return; }
+  const btn = $('gateBtn'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Checking';
+  try{
+    const d = await apiPost("masterReport", { key });
+    if (!d.ok){ showGateErr(/Invalid admin key/i.test(d.error || "") ? "That admin key is not correct." : (d.error || "Could not verify the key. Please try again.")); return; }
+    adminKey = key;
+    try{ sessionStorage.setItem("gcpl_admin_key", key); }catch(e){}
+    $('gate').classList.add('hidden');
+    $('dash').classList.remove('hidden');
+    $('lockBtn').classList.remove('hidden');
+    renderReport(d.report || []);
+    loadStats();
+  }catch(e){
+    showGateErr("Could not reach the server. Please check the internet connection and try again.");
+  }finally{
+    btn.disabled = false; btn.textContent = "Continue";
+  }
+}
+function showGateErr(m){ const e=$('gateErr'); e.textContent=m; e.classList.remove('hidden'); }
+function lockDashboard(){
+  try{ sessionStorage.removeItem("gcpl_admin_key"); }catch(e){}
+  adminKey = ""; location.reload();
+}
+
+/* ============ CURRENT MASTER ============ */
+async function loadStats(){
+  try{
+    const [dbR, soR, stR] = await Promise.all([apiGet("dbMaster"), apiGet("userMaster"), apiGet("masterStats")]);
+    const dbMap = {}, soMap = {};
+    (dbR.master || []).forEach(m => { if (m.code) dbMap[String(m.code)] = { name: m.name || "", city: m.city || "" }; });
+    (soR.users || []).forEach(u => { if (u.phone) soMap[String(u.phone)] = { name: u.soName || "", code: u.soCode || "" }; });
+    existing.db = dbMap; existing.so = soMap;
+    $('dbCount').textContent = Object.keys(dbMap).length.toLocaleString("en-IN");
+    $('soCount').textContent = Object.keys(soMap).length.toLocaleString("en-IN");
+    const st = stR.stats || {};
+    setSrc('dbSrc', st.db); setSrc('soSrc', st.so);
+    if (parsed) recompute();
+  }catch(e){
+    $('dbCount').textContent = "?"; $('soCount').textContent = "?";
+  }
+}
+function setSrc(id, s){
+  const el = $(id); if (!s){ el.textContent = ""; return; }
+  if (s.source === "sheet"){ el.textContent = "Live sheet"; el.className = "pill green"; }
+  else { el.textContent = "Built-in list"; el.className = "pill amber"; }
+}
+
+/* ============ TYPE / FILE ============ */
+function setType(t){
+  type = t;
+  $('tab-db').classList.toggle('active', t === 'db');
+  $('tab-so').classList.toggle('active', t === 'so');
+  $('dropTitle').textContent = t === 'db' ? "Drop the DB Master file here, or click to choose" : "Drop the SO Master file here, or click to choose";
+  $('dropHint').innerHTML = t === 'db'
+    ? "Columns needed: Distributor Code, Distributor Name, City &middot; .xlsx / .xls / .csv"
+    : "Columns needed: Phone Number, Auditor Name, User Code (Designation optional) &middot; .xlsx / .xls / .csv";
+  clearFile();
+}
+function clearFile(){
+  parsed = null; results = []; filter = "all";
+  $('file').value = "";
+  $('previewBox').classList.add('hidden');
+  $('parseErr').classList.add('hidden');
+  $('uploadErr').classList.add('hidden');
+  $('doneBox').classList.add('hidden');
+}
+const drop = $('drop');
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) readFile(f); });
+$('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) readFile(f); });
+
+function readFile(f){
+  $('parseErr').classList.add('hidden'); $('doneBox').classList.add('hidden'); $('uploadErr').classList.add('hidden');
+  if (typeof XLSX === "undefined"){ showParseErr("The Excel reader could not load. Please check the internet connection and reload this page."); return; }
+  const rd = new FileReader();
+  rd.onload = ev => {
+    try{
+      const wb = XLSX.read(new Uint8Array(ev.target.result), { type: "array" });
+      const out = parseWorkbook(wb, type);
+      if (out.error){ showParseErr(out.error); return; }
+      out.fileName = f.name;
+      parsed = out; filter = "all";
+      $('previewBox').classList.remove('hidden');
+      recompute();
+    }catch(e){
+      showParseErr("This file could not be read. Please upload a valid .xlsx, .xls or .csv file.");
+    }
+  };
+  rd.onerror = () => showParseErr("This file could not be read.");
+  rd.readAsArrayBuffer(f);
+}
+function showParseErr(m){ const e=$('parseErr'); e.textContent=m; e.classList.remove('hidden'); $('previewBox').classList.add('hidden'); }
+
+/* ============ PARSING ============ */
+function detectCols(headers, t){
+  const h = headers.map(x => String(x == null ? "" : x).trim().toLowerCase());
+  const f = fn => h.findIndex(fn);
+  if (t === "db") return {
+    key:  f(x => x.includes("db code") || x.includes("sap code") || x.includes("distributor code")),
+    name: f(x => x.includes("db name") || x.includes("party name") || x.includes("distributor name")),
+    c1:   f(x => x.includes("city") || x.includes("town") || x.includes("location")),
+    c2:   -1
+  };
+  return {
+    key:  f(x => x.includes("phone") || x.includes("mobile")),
+    name: f(x => x.includes("auditor") || x.includes("so name") || x === "name"),
+    c1:   f(x => x.includes("user code") || x.includes("so code") || x.includes("code")),
+    c2:   f(x => x.includes("designation"))
+  };
+}
+function parseWorkbook(wb, t){
+  let best = null;
+  for (const sn of wb.SheetNames){
+    const grid = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, defval: "", raw: true });
+    // header row = first row (within the top 15) that has the required columns
+    for (let i = 0; i < Math.min(grid.length, 15); i++){
+      const c = detectCols(grid[i], t);
+      if (c.key > -1 && c.name > -1){ best = { sn, grid, hdr: i, c }; break; }
+    }
+    if (best) break;
+  }
+  if (!best){
+    return { error: t === "db"
+      ? "Could not find the required columns. A DB Master file needs: Distributor Code, Distributor Name, City."
+      : "Could not find the required columns. An SO Master file needs: Phone Number, Auditor Name, User Code." };
+  }
+  const { grid, hdr, c } = best;
+  const items = [];
+  for (let i = hdr + 1; i < grid.length; i++){
+    const r = grid[i];
+    const k = r[c.key], n = r[c.name];
+    const a = c.c1 > -1 ? r[c.c1] : "", b = c.c2 > -1 ? r[c.c2] : "";
+    if ((k === "" || k == null) && (n === "" || n == null) && (a === "" || a == null)) continue;   // fully blank row
+    items.push({ rowNo: i + 1, key: k, name: n, c1: a, c2: b });
+  }
+  return { sheetName: best.sn, items, hasCity: c.c1 > -1, hasDesig: c.c2 > -1 };
+}
+
+/* ============ CLEAN + CLASSIFY (mirrors the server rules) ============ */
+const norm = v => String(v == null ? "" : v).replace(/\s+/g, " ").trim().toLowerCase();
+function cleanItem(it, t){
+  const name = String(it.name == null ? "" : it.name).replace(/\s+/g, " ").trim();
+  if (t === "db"){
+    const code = String(it.key == null ? "" : it.key).replace(/\D/g, "");
+    const city = String(it.c1 == null ? "" : it.c1).replace(/\s+/g, " ").trim();
+    if (!/^[0-9]{7}$/.test(code)) return { err: "DB Code must be exactly 7 digits" };
+    if (!name) return { err: "DB Name is blank" };
+    return { key: code, name, c1: city, c2: "" };
+  }
+  let phone = String(it.key == null ? "" : it.key).replace(/\D/g, "");
+  if (phone.length > 10) phone = phone.slice(-10);
+  const code = String(it.c1 == null ? "" : it.c1).replace(/\s+/g, "").toUpperCase();
+  const desig = String(it.c2 == null ? "" : it.c2).replace(/\s+/g, " ").trim();
+  if (!/^[0-9]{10}$/.test(phone)) return { err: "Phone must be a 10-digit number" };
+  if (!name) return { err: "Auditor Name is blank" };
+  return { key: phone, name, c1: code, c2: desig };
+}
+function recompute(){
+  if (!parsed) return;
+  const overwrite = $('optOverwrite').checked;
+  const ex = existing[type] || {};
+  const seen = {};
+  results = parsed.items.map(it => {
+    const c = cleanItem(it, type);
+    if (c.err) return { st: "invalid", rowNo: it.rowNo, raw: it, note: c.err };
+    if (seen[c.key]) return { st: "dup", rowNo: it.rowNo, rec: c, note: "Repeated in this file (row " + seen[c.key] + ")" };
+    seen[c.key] = it.rowNo;
+    const cur = ex[c.key];
+    if (!cur) return { st: "new", rowNo: it.rowNo, rec: c, note: "Not in master yet" };
+    const curE1 = type === "db" ? cur.city : cur.code;
+    const e1 = c.c1 !== "" ? c.c1 : curE1;            // a blank value never wipes an existing one
+    const same = norm(cur.name) === norm(c.name) && norm(curE1) === norm(e1);
+    if (same) return { st: "same", rowNo: it.rowNo, rec: c, note: "Already up to date" };
+    const was = type === "db" ? `${cur.name} / ${cur.city || "–"}` : `${cur.name} / ${cur.code || "–"}`;
+    return { st: overwrite ? "update" : "same", rowNo: it.rowNo, rec: c, note: overwrite ? "Was: " + was : "Details differ, not updated (option is off)", was };
+  });
+  renderPreview();
+}
+
+/* ============ PREVIEW ============ */
+function count(st){ return results.filter(r => r.st === st).length; }
+function renderPreview(){
+  const n = { all: results.length, new: count("new"), update: count("update"), same: count("same"), dup: count("dup"), invalid: count("invalid") };
+  $('fileLine').innerHTML = `<span>File: <b>${esc(parsed.fileName)}</b></span><span class="pill blue">Sheet: ${esc(parsed.sheetName)}</span><span class="pill grey">${type === 'db' ? 'DB Master' : 'SO Master'}</span>`;
+  const tile = (k, cls, label) => `<button class="tile ${cls} ${filter === k ? 'on' : ''}" onclick="setFilter('${k}')"><div class="n">${n[k].toLocaleString('en-IN')}</div><div class="t">${label}</div></button>`;
+  $('tiles').innerHTML =
+    tile('all', 'all', 'Rows in file') + tile('new', 'new', 'New') + tile('update', 'update', 'Will be updated') +
+    tile('same', 'same', 'Already up to date') + tile('dup', 'dup', 'Duplicate in file') + tile('invalid', 'invalid', 'Invalid');
+
+  const send = n.new + n.update;
+  const btn = $('uploadBtn');
+  btn.disabled = send === 0 || send > MAX_ROWS_PER_UPLOAD;
+  btn.textContent = send ? `Upload ${send.toLocaleString('en-IN')} change${send === 1 ? '' : 's'}` : "Nothing to upload";
+  $('uploadNote').textContent = send > MAX_ROWS_PER_UPLOAD
+    ? `Too many changes for one upload (max ${MAX_ROWS_PER_UPLOAD}). Please split the file.`
+    : (n.same + n.dup ? `${(n.same + n.dup).toLocaleString('en-IN')} duplicate/unchanged row(s) will be skipped automatically.` : "");
+
+  const list = results.filter(r => filter === "all" || r.st === filter);
+  const shown = list.slice(0, MAX_TABLE_ROWS);
+  const badge = { new: '<span class="pill green">New</span>', update: '<span class="pill amber">Update</span>', same: '<span class="pill grey">Skipped</span>', dup: '<span class="pill grey">Duplicate</span>', invalid: '<span class="pill red">Invalid</span>' };
+  const head = type === "db"
+    ? "<tr><th>Status</th><th>Row</th><th>DB Code</th><th>DB Name</th><th>City</th><th>Note</th></tr>"
+    : "<tr><th>Status</th><th>Row</th><th>Phone</th><th>Name</th><th>SO Code</th><th>Note</th></tr>";
+  const body = shown.map(r => {
+    const rec = r.rec || { key: r.raw ? r.raw.key : "", name: r.raw ? r.raw.name : "", c1: r.raw ? r.raw.c1 : "" };
+    return `<tr><td>${badge[r.st]}</td><td class="muted">${r.rowNo}</td><td>${esc(rec.key)}</td><td>${esc(rec.name)}</td><td>${esc(rec.c1)}</td><td class="note">${esc(r.note)}</td></tr>`;
+  }).join("");
+  $('tbl').innerHTML = head + (body || `<tr><td colspan="6" class="muted">No rows in this view.</td></tr>`);
+  $('tblNote').textContent = list.length > MAX_TABLE_ROWS ? `Showing the first ${MAX_TABLE_ROWS} of ${list.length.toLocaleString('en-IN')} rows. All rows are still processed.` : "";
+}
+function setFilter(k){ filter = k; renderPreview(); }
+
+/* ============ UPLOAD ============ */
+async function doUpload(){
+  const overwrite = $('optOverwrite').checked;
+  const rows = results.filter(r => r.st === "new" || r.st === "update").map(r =>
+    type === "db"
+      ? { code: r.rec.key, name: r.rec.name, city: r.rec.c1 }
+      : { phone: r.rec.key, name: r.rec.name, code: r.rec.c1, designation: r.rec.c2 });
+  if (!rows.length) return;
+  const btn = $('uploadBtn'); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>Uploading';
+  $('uploadErr').classList.add('hidden');
+  try{
+    const meta = { fileRows: results.length, skippedUnchanged: count("same"), skippedDuplicate: count("dup"), skippedInvalid: count("invalid") };
+    const d = await apiPost("masterUpload", { key: adminKey, type, fileName: parsed.fileName, overwrite, rows, meta });
+    if (!d.ok) throw new Error(d.error || "Upload failed");
+    const r = d.result;
+    const skipped = r.unchanged + r.duplicates + (r.blockedUpdates || 0);
+    $('doneBox').innerHTML = `<b>Upload complete.</b> ${r.added.toLocaleString('en-IN')} added &middot; ${r.updated.toLocaleString('en-IN')} updated &middot; ${skipped.toLocaleString('en-IN')} skipped as duplicate/unchanged` +
+      (r.invalid ? ` &middot; ${r.invalid} invalid` : "") + `. The master now has <b>${r.total.toLocaleString('en-IN')}</b> entries and is live for all Sales Officers.`;
+    $('doneBox').classList.remove('hidden');
+    clearFileKeepDone();
+    loadStats();
+    refreshReport();
+  }catch(e){
+    const u = $('uploadErr');
+    u.textContent = /Invalid admin key/i.test(e.message) ? "The admin key was rejected. Please lock and sign in again." : ("Upload failed: " + e.message + ". Nothing was lost; please try again.");
+    u.classList.remove('hidden');
+    btn.disabled = false; recompute();
+  }
+}
+function clearFileKeepDone(){
+  parsed = null; results = []; filter = "all"; $('file').value = "";
+  $('previewBox').classList.add('hidden');
+  $('doneBox').scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+/* ============ REPORT ============ */
+async function refreshReport(){
+  try{ const d = await apiPost("masterReport", { key: adminKey }); if (d.ok) renderReport(d.report || []); }catch(e){}
+}
+function renderReport(rows){
+  const head = "<tr><th>Date &amp; Time (IST)</th><th>Master</th><th>File</th><th>In file</th><th>Added</th><th>Updated</th><th>Unchanged</th><th>Duplicate</th><th>Invalid</th><th>Total</th></tr>";
+  if (!rows.length){ $('rptTbl').innerHTML = head + `<tr><td colspan="10" class="muted">No uploads yet.</td></tr>`; return; }
+  $('rptTbl').innerHTML = head + rows.map(r => "<tr>" + r.map((c, i) => `<td${i === 2 ? ' class="note"' : ''}>${esc(c)}</td>`).join("") + "</tr>").join("");
+}
+
+/* ============ DOWNLOADS ============ */
+function downloadCurrent(t){
+  const ex = existing[t];
+  if (!ex){ alert("The current list is still loading. Please try again in a moment."); return; }
+  const rows = t === "db"
+    ? [["Distributor Code", "Distributor Name", "City"]].concat(Object.keys(ex).sort().map(k => [k, ex[k].name, ex[k].city]))
+    : [["Phone Number", "Auditor Name", "User Code", "Designation"]].concat(Object.keys(ex).map(k => [k, ex[k].name, ex[k].code, ""]));
+  saveSheet(rows, t === "db" ? "DB_Master_current" : "SO_Master_current", t === "db" ? "DB Master" : "Sales Officer Master");
+}
+function downloadTemplate(){
+  const rows = type === "db"
+    ? [["Distributor Code", "Distributor Name", "City"], ["1000007", "SAMPLE DISTRIBUTOR", "KOLKATA"]]
+    : [["Phone Number", "Auditor Name", "User Code", "Designation"], ["9876543210", "Sample Officer", "GCPL1234", "SO"]];
+  saveSheet(rows, type === "db" ? "DB_Master_template" : "SO_Master_template", type === "db" ? "DB Master" : "Sales Officer Master");
+}
+function saveSheet(rows, base, sheetName){
+  if (typeof XLSX === "undefined"){ alert("The Excel library could not load. Please reload the page."); return; }
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws["!cols"] = rows[0].map((_, i) => ({ wch: i === 1 ? 38 : 18 }));
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  const d = new Date(Date.now() + 5.5 * 3600 * 1000);     // IST
+  const stamp = String(d.getUTCDate()).padStart(2, "0") + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + d.getUTCFullYear();
+  XLSX.writeFile(wb, `${base}_${stamp}.xlsx`);
+}
+
+/* ============ INIT ============ */
+(function init(){
+  try{
+    const k = sessionStorage.getItem("gcpl_admin_key");
+    if (k){ $('keyInput').value = k; unlock(); }
+  }catch(e){}
+})();
+</script>
+</body>
+</html>
